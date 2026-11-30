@@ -38,7 +38,7 @@ import type {
   User,
   WishlistItem,
 } from "@/types/api";
-import { ORDER_STATUSES } from "@/types/api";
+import { ORDER_STATUSES, VALID_ORDER_TRANSITIONS } from "@/types/api";
 
 type MockRoute = {
   method: string;
@@ -1424,6 +1424,31 @@ const routes: MockRoute[] = [
       if (!o) fail(404, { detail: "Not found." });
       const newStatus = body.status as OrderStatus | undefined;
       if (newStatus && newStatus !== o.status) {
+        const allowed = VALID_ORDER_TRANSITIONS[o.status] ?? [];
+        if (!allowed.includes(newStatus)) {
+          fail(400, { status: [`Cannot transition order from '${o.status}' to '${newStatus}'.`] });
+        }
+        if (newStatus === "paid" && o.status !== "paid") {
+          const note = String(body.note ?? "").trim();
+          if (!note) fail(400, { note: ["An auditable note is required to manually mark an order as paid."] });
+          o.payment_status = "paid";
+          if (!o.is_stock_deducted) {
+            for (const item of o.items) {
+              const v = db.products.flatMap((p) => p.variants).find((vv) => vv.sku === item.sku);
+              if (v) v.stock = Math.max(0, v.stock - item.quantity);
+            }
+            o.is_stock_deducted = true;
+          }
+        } else if (newStatus === "cancelled" && o.status !== "cancelled") {
+          o.payment_status = "cancelled";
+          if (o.is_stock_deducted) {
+            for (const item of o.items) {
+              const v = db.products.flatMap((p) => p.variants).find((vv) => vv.sku === item.sku);
+              if (v) v.stock += item.quantity;
+            }
+            o.is_stock_deducted = false;
+          }
+        }
         o.status = newStatus;
         o.timeline.push({ status: newStatus, at: new Date().toISOString(), note: body.note ? String(body.note) : null });
       }

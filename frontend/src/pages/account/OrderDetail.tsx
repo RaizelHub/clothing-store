@@ -1,15 +1,15 @@
 import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Truck } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { cancelOrder, getMyOrder } from "@/api/orders";
-import { OrderStatusBadge } from "@/components/ui/OrderStatusBadge";
+import { OrderStatusBadge, PaymentStatusBadge } from "@/components/ui/OrderStatusBadge";
+import { OrderTimelineTracker } from "@/components/orders/OrderTimelineTracker";
 import { Button } from "@/components/ui/Button";
 import { Notice, Skeleton } from "@/components/ui/misc";
 import { ErrorState } from "@/components/ui/StateViews";
 import { formatDateTime, formatMoney } from "@/lib/format";
 import { getApiErrorMessage } from "@/lib/errors";
 import { useState } from "react";
-import { cn } from "@/lib/utils";
 
 export function OrderDetailPage() {
   const { orderNumber = "" } = useParams();
@@ -71,7 +71,12 @@ export function OrderDetailPage() {
               Placed {formatDateTime(order.created_at)} · {order.items.reduce((s, i) => s + i.quantity, 0)} items
             </p>
           </div>
-          <OrderStatusBadge status={order.status} />
+          <div className="flex flex-wrap items-center gap-2">
+            <OrderStatusBadge status={order.status} />
+            {order.payment_status && order.payment_status !== "paid" && (
+              <PaymentStatusBadge status={order.payment_status} />
+            )}
+          </div>
         </div>
       </div>
 
@@ -81,55 +86,8 @@ export function OrderDetailPage() {
         </div>
       )}
 
-      {/* Visual Timeline Stepper */}
-      <div className="border border-stone-200/80 bg-stone-50/40 p-6">
-        <h3 className="text-[11px] uppercase tracking-widest text-stone-500 font-medium mb-4">
-          Fulfillment Timeline
-        </h3>
-        <ol className="relative space-y-4 border-l border-stone-300 ml-2.5 pl-6">
-          {order.timeline.map((entry, i) => {
-            const isLatest = i === order.timeline.length - 1;
-            return (
-              <li key={i} className="relative">
-                <span
-                  className={cn(
-                    "absolute -left-[31px] top-1 size-3.5 rounded-full border flex items-center justify-center",
-                    isLatest
-                      ? "border-ink bg-ink ring-4 ring-stone-100"
-                      : "border-stone-400 bg-paper"
-                  )}
-                />
-                <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-1">
-                  <span className="text-xs font-medium text-ink capitalize">
-                    {entry.status}
-                    {entry.note && (
-                      <span className="ml-2 font-normal text-stone-500 font-sans">
-                        — {entry.note}
-                      </span>
-                    )}
-                  </span>
-                  <span className="text-[10.5px] font-mono text-stone-400">
-                    {formatDateTime(entry.at)}
-                  </span>
-                </div>
-              </li>
-            );
-          })}
-        </ol>
-      </div>
-
-      {/* Courier Tracking */}
-      {order.tracking_number && (
-        <div className="border border-stone-200/80 p-5 flex items-center gap-4">
-          <Truck size={18} strokeWidth={1.5} className="text-stone-400 shrink-0" />
-          <div className="text-xs">
-            <span className="uppercase tracking-widest text-stone-500 font-mono block text-[10px]">
-              Courier Express Tracking ({order.carrier})
-            </span>
-            <span className="font-mono font-medium text-ink mt-0.5 block">{order.tracking_number}</span>
-          </div>
-        </div>
-      )}
+      {/* Visual Timeline & Courier Tracking */}
+      <OrderTimelineTracker order={order} />
 
       {/* Order Items */}
       <div className="border border-stone-200/80">

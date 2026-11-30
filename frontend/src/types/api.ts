@@ -220,6 +220,19 @@ export const ORDER_STATUSES: OrderStatus[] = [
 
 export const TERMINAL_STATUSES: OrderStatus[] = ["delivered", "cancelled", "refunded", "failed", "expired"];
 
+export const VALID_ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+  pending: ["paid", "cancelled", "failed", "expired"],
+  paid: ["processing", "shipped", "cancelled", "refunded"],
+  processing: ["shipped", "cancelled", "refunded"],
+  shipped: ["delivered", "refunded"],
+  delivered: ["refunded"],
+  cancelled: [],
+  refunded: [],
+  failed: [],
+  expired: [],
+  requires_action: ["paid", "failed", "cancelled"],
+};
+
 export interface OrderItem {
   id: number;
   product_name: string;

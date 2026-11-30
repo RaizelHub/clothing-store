@@ -666,6 +666,20 @@ def admin_orders_view(request):
     return Response(OrderSerializer(qs, many=True).data)
 
 
+VALID_ORDER_TRANSITIONS = {
+    Order.STATUS_PENDING: [Order.STATUS_PAID, Order.STATUS_CANCELLED, Order.STATUS_FAILED, Order.STATUS_EXPIRED],
+    Order.STATUS_PAID: [Order.STATUS_PROCESSING, Order.STATUS_SHIPPED, Order.STATUS_CANCELLED, Order.STATUS_REFUNDED],
+    Order.STATUS_PROCESSING: [Order.STATUS_SHIPPED, Order.STATUS_CANCELLED, Order.STATUS_REFUNDED],
+    Order.STATUS_SHIPPED: [Order.STATUS_DELIVERED, Order.STATUS_REFUNDED],
+    Order.STATUS_DELIVERED: [Order.STATUS_REFUNDED],
+    Order.STATUS_CANCELLED: [],
+    Order.STATUS_REFUNDED: [],
+    Order.STATUS_FAILED: [],
+    Order.STATUS_EXPIRED: [],
+    Order.STATUS_REQUIRES_ACTION: [Order.STATUS_PAID, Order.STATUS_FAILED, Order.STATUS_CANCELLED],
+}
+
+
 @api_view(["GET", "PATCH"])
 def admin_order_detail(request, order_number):
     _require_staff(request)
@@ -679,6 +693,10 @@ def admin_order_detail(request, order_number):
         new_status = data.get("status")
         update_fields = ["status", "timeline", "tracking_number", "carrier", "payment_status", "is_stock_deducted"]
         if new_status and new_status != order.status:
+            allowed = VALID_ORDER_TRANSITIONS.get(order.status, [])
+            if new_status not in allowed:
+                raise ValidationError({"status": [f"Cannot transition order from '{order.status}' to '{new_status}'."]})
+
             # Rule: Do not allow administrators to manually mark an order paid without an authorized, auditable process.
             if new_status == Order.STATUS_PAID and order.status != Order.STATUS_PAID:
                 note = (data.get("note") or "").strip()

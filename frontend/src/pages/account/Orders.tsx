@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, Package } from "lucide-react";
 import { getMyOrders } from "@/api/orders";
-import { OrderStatusBadge } from "@/components/ui/OrderStatusBadge";
+import { OrderStatusBadge, PaymentStatusBadge } from "@/components/ui/OrderStatusBadge";
 import { Skeleton } from "@/components/ui/misc";
 import { ErrorState } from "@/components/ui/StateViews";
 import { formatDate, formatMoney } from "@/lib/format";
@@ -68,14 +68,17 @@ export function OrdersPage() {
               className="group flex flex-wrap items-center justify-between gap-4 transition-colors"
             >
               <div>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <span className="font-mono text-sm font-medium text-ink group-hover:text-stone-600 transition-colors">
                     {o.order_number}
                   </span>
-                  <OrderStatusBadge status={o.status} />
+                  <OrderStatusBadge status={o.status} short />
+                  {o.payment_status && o.payment_status !== "paid" && (
+                    <PaymentStatusBadge status={o.payment_status} />
+                  )}
                 </div>
-                <p className="mt-1 text-[11px] text-stone-500 font-mono">
-                  {formatDate(o.created_at)} · {o.items.reduce((s, i) => s + i.quantity, 0)} items
+                <p className="mt-1.5 text-[11px] text-stone-500 font-mono">
+                  {formatDate(o.created_at)} · {o.items.reduce((s, i) => s + i.quantity, 0)} {o.items.reduce((s, i) => s + i.quantity, 0) === 1 ? "piece" : "pieces"}
                 </p>
               </div>
 

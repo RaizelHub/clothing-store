@@ -9,7 +9,8 @@ import { Notice } from "@/components/ui/misc";
 import { formatDateTime, formatMoney } from "@/lib/format";
 import { getApiErrorMessage } from "@/lib/errors";
 import type { OrderStatus } from "@/types/api";
-import { ORDER_STATUSES, TERMINAL_STATUSES } from "@/types/api";
+import { ORDER_STATUSES, TERMINAL_STATUSES, VALID_ORDER_TRANSITIONS } from "@/types/api";
+import { cn } from "@/lib/utils";
 
 export function AdminOrderDetail() {
   const { orderNumber = "" } = useParams();
@@ -97,18 +98,34 @@ export function AdminOrderDetail() {
       <section className="border border-stone-200 p-6">
         <h2 className="text-xs uppercase tracking-widest text-stone-500">Update status</h2>
         <div className="mt-4 flex flex-wrap gap-1.5">
-          {ORDER_STATUSES.map((s) => (
-            <button
-              key={s}
-              onClick={() => updateStatusState(s)}
-              className={
-                "border px-3 py-1.5 text-xs uppercase tracking-widest transition-colors " +
-                (status === s ? "border-ink bg-ink text-paper" : "border-stone-300 text-stone-500 hover:border-ink")
-              }
-            >
-              {s}
-            </button>
-          ))}
+          {ORDER_STATUSES.map((s) => {
+            const isCurrent = s === order.status;
+            const isSelected = s === status;
+            const allowed = VALID_ORDER_TRANSITIONS[order.status] ?? [];
+            const isAllowed = isCurrent || allowed.includes(s);
+
+            return (
+              <button
+                key={s}
+                type="button"
+                disabled={!isAllowed}
+                onClick={() => isAllowed && updateStatusState(s)}
+                title={!isAllowed ? `Cannot transition order from ${order.status} to ${s}` : undefined}
+                className={cn(
+                  "border px-3 py-1.5 text-xs uppercase tracking-widest transition-colors font-mono",
+                  isSelected
+                    ? "border-ink bg-ink text-paper font-medium"
+                    : isCurrent
+                      ? "border-stone-800 text-ink bg-stone-100"
+                      : isAllowed
+                        ? "border-stone-300 text-stone-600 hover:border-ink hover:text-ink"
+                        : "border-stone-200 text-stone-300 cursor-not-allowed opacity-40"
+                )}
+              >
+                {s}
+              </button>
+            );
+          })}
         </div>
         {status !== order.status && (
           <div className="mt-4">
