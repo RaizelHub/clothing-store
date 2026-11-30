@@ -1,6 +1,6 @@
 import logging
 import uuid
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from .base import BaseEmailProvider, EmailMessage, EmailSendResult
 
 logger = logging.getLogger("studio.emails")
@@ -8,7 +8,7 @@ logger = logging.getLogger("studio.emails")
 
 class MockEmailProvider(BaseEmailProvider):
     """
-    Mock email provider for local development, testing, and offline modes.
+    Mock email provider for local development, automated testing, and offline modes.
     Stores sent messages in-memory and outputs cleanly to logging.
     """
     name = "mock"
@@ -17,6 +17,23 @@ class MockEmailProvider(BaseEmailProvider):
     @classmethod
     def reset_outbox(cls):
         cls.outbox.clear()
+
+    @classmethod
+    def get_last_email(cls) -> Optional[Dict[str, Any]]:
+        return cls.outbox[-1] if cls.outbox else None
+
+    @classmethod
+    def filter_by_recipient(cls, to_email: str) -> List[Dict[str, Any]]:
+        target = (to_email or "").strip().lower()
+        return [m for m in cls.outbox if (m.get("to") or "").strip().lower() == target]
+
+    @classmethod
+    def filter_by_type(cls, email_type: str) -> List[Dict[str, Any]]:
+        target = (email_type or "").strip().lower()
+        return [
+            m for m in cls.outbox
+            if (m.get("metadata", {}).get("type") or "").strip().lower() == target
+        ]
 
     def send(self, message: EmailMessage) -> EmailSendResult:
         msg_id = f"mock_mail_{uuid.uuid4().hex[:12]}"

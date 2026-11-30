@@ -6,7 +6,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from django.conf import settings
 
-from .emails import get_email_provider, build_contact_acknowledgement_email, EmailMessage
+from .emails import dispatch_email_safely, build_contact_acknowledgement_email, EmailMessage
 
 logger = logging.getLogger("studio.core")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -51,31 +51,25 @@ def contact_inquiry(request):
     if order_number:
         full_subject += f" (Order #{order_number})"
 
-    # Deliver confirmation to the customer
-    provider = get_email_provider()
-    try:
-        ack_email = build_contact_acknowledgement_email(
-            name=name,
-            email=email,
-            subject_text=subject,
-            message=message,
-        )
-        provider.send(ack_email)
+    # Deliver confirmation to the customer safely
+    ack_email = build_contact_acknowledgement_email(
+        name=name,
+        email=email,
+        subject_text=subject,
+        message=message,
+    )
+    dispatch_email_safely(ack_email)
 
-        # Notify studio concierge staff
-        staff_inbox = getattr(settings, "DEFAULT_FROM_EMAIL", "concierge@studio-atelier.ph")
-        provider.send(
-            EmailMessage(
-                to_email="concierge@studio-atelier.ph",
-                subject=f"New Concierge Inquiry: {full_subject}",
-                html_body=f"<p><strong>From:</strong> {name} &lt;{email}&gt;</p><p><strong>Subject:</strong> {subject}</p><p><strong>Message:</strong></p><blockquote>{message}</blockquote>",
-                text_body=f"From: {name} <{email}>\nSubject: {subject}\n\nMessage:\n{message}",
-                reply_to=email,
-                metadata={"type": "staff_concierge_notification"},
-            )
-        )
-    except Exception as exc:
-        logger.warning(f"Failed to deliver contact inquiry email: {exc}")
+    # Notify studio concierge staff safely
+    staff_email = EmailMessage(
+        to_email="concierge@studio-atelier.ph",
+        subject=f"New Concierge Inquiry: {full_subject}",
+        html_body=f"<p><strong>From:</strong> {name} &lt;{email}&gt;</p><p><strong>Subject:</strong> {subject}</p><p><strong>Message:</strong></p><blockquote>{message}</blockquote>",
+        text_body=f"From: {name} <{email}>\nSubject: {subject}\n\nMessage:\n{message}",
+        reply_to=email,
+        metadata={"type": "staff_concierge_notification"},
+    )
+    dispatch_email_safely(staff_email)
 
     return Response({
         "ok": True,

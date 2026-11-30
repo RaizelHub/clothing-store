@@ -1,18 +1,30 @@
-from django.test import TestCase, override_settings
-from rest_framework.test import APIClient
+from decimal import Decimal
+from unittest.mock import patch
+
+from django.test import TestCase
 from rest_framework import status
+from rest_framework.test import APIClient
 
 from apps.accounts.models import User
-from apps.catalog.models import Category, Product, ProductVariant, Color, Size
+from apps.catalog.models import Category, Color, Product, ProductVariant, Size
 from apps.core.emails import (
-    get_email_provider,
+    BaseEmailProvider,
+    ConsoleEmailProvider,
+    EmailMessage,
     MockEmailProvider,
     ResendEmailProvider,
     SmtpEmailProvider,
-    build_order_confirmation_email,
-    build_payment_receipt_email,
-    build_order_shipped_email,
+    build_account_verification_email,
     build_contact_acknowledgement_email,
+    build_order_cancelled_email,
+    build_order_confirmation_email,
+    build_order_delivered_email,
+    build_order_processing_email,
+    build_order_shipped_email,
+    build_password_reset_email,
+    build_payment_receipt_email,
+    dispatch_email_safely,
+    get_email_provider,
 )
 from apps.orders.models import Cart, CartItem, Order, OrderItem
 
@@ -29,14 +41,14 @@ class TransactionalEmailTests(TestCase):
             name="Tailored Wool Blazer",
             slug="tailored-wool-blazer",
             category=self.category,
-            base_price=4500.00,
+            base_price=Decimal("4500.00"),
         )
         self.variant = ProductVariant.objects.create(
             product=self.product,
             color=self.color,
             size=self.size,
             sku="TWB-BLK-M",
-            price_override=4500.00,
+            price_override=Decimal("4500.00"),
             stock=10,
         )
         self.customer = User.objects.create_user(
@@ -53,9 +65,12 @@ class TransactionalEmailTests(TestCase):
         )
 
     def test_email_provider_factory(self):
-        """Provider factory resolves mock, resend, and smtp cleanly."""
+        """Provider factory resolves mock, console, resend, and smtp cleanly."""
         mock_p = get_email_provider("mock")
         self.assertIsInstance(mock_p, MockEmailProvider)
+
+        console_p = get_email_provider("console")
+        self.assertIsInstance(console_p, ConsoleEmailProvider)
 
         resend_p = get_email_provider("resend")
         self.assertIsInstance(resend_p, ResendEmailProvider)
@@ -63,19 +78,32 @@ class TransactionalEmailTests(TestCase):
         smtp_p = get_email_provider("smtp")
         self.assertIsInstance(smtp_p, SmtpEmailProvider)
 
+        django_p = get_email_provider("django")
+        self.assertIsInstance(django_p, SmtpEmailProvider)
+
+        fallback_p = get_email_provider("unknown_provider")
+        self.assertIsInstance(fallback_p, MockEmailProvider)
+
     def test_template_builders_render_correctly(self):
-        """Email templates format headers, amounts, and recipient text."""
+        """All email templates format headers, amounts, metadata, and recipient content."""
         order = Order.objects.create(
             order_number="STU-99001",
             customer_email="camila@example.ph",
             customer_name="Camila Reyes",
             status=Order.STATUS_PAID,
-            total=4500.00,
-            subtotal=4500.00,
-            shipping=0.00,
-            tax=0.00,
+            total=Decimal("4500.00"),
+            subtotal=Decimal("4500.00"),
+            shipping=Decimal("0.00"),
+            tax=Decimal("0.00"),
+            discount=Decimal("0.00"),
             shipping_method="standard",
-            shipping_address={"recipient": "Camila Reyes", "city": "Makati"},
+            shipping_address={
+                "recipient": "Camila Reyes",
+                "line1": "120 Legaspi Street",
+                "city": "Makati",
+                "postal_code": "1229",
+                "country": "Philippines",
+            },
         )
         OrderItem.objects.create(
             order=order,
@@ -84,7 +112,7 @@ class TransactionalEmailTests(TestCase):
             sku=self.variant.sku,
             color_name=self.color.name,
             size_name=self.size.name,
-            unit_price=4500.00,
+            unit_price=Decimal("4500.00"),
             quantity=1,
         )
 
@@ -93,20 +121,55 @@ class TransactionalEmailTests(TestCase):
         self.assertEqual(conf.to_email, "camila@example.ph")
         self.assertIn("STU-99001", conf.subject)
         self.assertIn("Tailored Wool Blazer", conf.html_body)
+        self.assertIn("Onyx", conf.html_body)
+        self.assertIn("120 Legaspi Street", conf.html_body)
+        self.assertIn("/account/orders/STU-99001", conf.html_body)
 
         # 2. Payment receipt
-        rec = build_payment_receipt_email(order, transaction_id="pay_tx_123")
+        rec = build_payment_receipt_email(order, transaction_id="pay_tx_123", method_label="Visa Card")
         self.assertEqual(rec.to_email, "camila@example.ph")
         self.assertIn("Payment Receipt", rec.subject)
         self.assertIn("pay_tx_123", rec.html_body)
+        self.assertIn("Visa Card", rec.html_body)
 
-        # 3. Order shipped
+        # 3. Order processing (atelier preparation)
+        proc = build_order_processing_email(order)
+        self.assertEqual(proc.to_email, "camila@example.ph")
+        self.assertIn("Atelier Preparation", proc.subject)
+        self.assertIn("Tailored Wool Blazer", proc.html_body)
+
+        # 4. Order shipped
         shipped = build_order_shipped_email(order, tracking_number="LBC99887766", carrier="LBC Express")
         self.assertEqual(shipped.to_email, "camila@example.ph")
         self.assertIn("Has Shipped", shipped.subject)
         self.assertIn("LBC99887766", shipped.html_body)
+        self.assertIn("LBC Express", shipped.html_body)
 
-        # 4. Contact acknowledgment
+        # 5. Order delivered
+        deliv = build_order_delivered_email(order)
+        self.assertEqual(deliv.to_email, "camila@example.ph")
+        self.assertIn("Delivered", deliv.subject)
+        self.assertIn("STU-99001", deliv.html_body)
+
+        # 6. Order cancelled
+        canc = build_order_cancelled_email(order, reason="Requested bespoke size adjustment")
+        self.assertEqual(canc.to_email, "camila@example.ph")
+        self.assertIn("Order Cancellation", canc.subject)
+        self.assertIn("Requested bespoke size adjustment", canc.html_body)
+
+        # 7. Password reset
+        reset_mail = build_password_reset_email(self.customer, reset_url_or_token="token_xyz_998")
+        self.assertEqual(reset_mail.to_email, "client@example.ph")
+        self.assertIn("Reset Your Studio Atelier Password", reset_mail.subject)
+        self.assertIn("token_xyz_998", reset_mail.html_body)
+
+        # 8. Account verification
+        verify_mail = build_account_verification_email(self.customer, verify_url_or_token="token_v_123")
+        self.assertEqual(verify_mail.to_email, "client@example.ph")
+        self.assertIn("Verify Your Studio Atelier Account", verify_mail.subject)
+        self.assertIn("token_v_123", verify_mail.html_body)
+
+        # 9. Contact acknowledgment
         ack = build_contact_acknowledgement_email("Camila", "camila@example.ph", "Sizing Advice", "Inquiry content")
         self.assertEqual(ack.to_email, "camila@example.ph")
         self.assertIn("Sizing Advice", ack.html_body)
@@ -126,7 +189,7 @@ class TransactionalEmailTests(TestCase):
                 "shipping_method": "standard",
                 "shipping_address": {
                     "recipient": "Camila Reyes",
-                    "street1": "Salcedo Village",
+                    "line1": "Salcedo Village",
                     "city": "Makati",
                     "country": "PH",
                 },
@@ -140,27 +203,43 @@ class TransactionalEmailTests(TestCase):
         )
         self.assertEqual(res.status_code, status.HTTP_201_CREATED)
 
-        # Verify MockEmailProvider caught the outbox emails
+        # Verify MockEmailProvider received confirmation and receipt
         sent_emails = MockEmailProvider.outbox
         self.assertGreaterEqual(len(sent_emails), 1)
         recipients = [m["to"] for m in sent_emails]
         self.assertIn("camila@example.ph", recipients)
 
-    def test_admin_shipping_status_triggers_email(self):
-        """Updating status to shipped in admin triggers customer dispatch notification."""
+        conf_mail = next(m for m in sent_emails if m.get("metadata", {}).get("type") == "order_confirmation")
+        self.assertIn("Order Confirmation", conf_mail["subject"])
+
+    def test_admin_status_transitions_trigger_corresponding_emails(self):
+        """Admin status transitions trigger processing, shipped, delivered, and cancelled emails."""
         order = Order.objects.create(
-            order_number="STU-99002",
+            order_number="STU-99003",
             customer_email="buyer@example.ph",
             customer_name="Buyer Client",
             status=Order.STATUS_PAID,
-            total=4500.00,
-            subtotal=4500.00,
-            shipping=0.00,
-            tax=0.00,
+            total=Decimal("4500.00"),
+            subtotal=Decimal("4500.00"),
+            shipping=Decimal("0.00"),
+            tax=Decimal("0.00"),
         )
-        MockEmailProvider.reset_outbox()
-
         self.client.force_authenticate(user=self.staff_user)
+
+        # 1. Transition: PAID -> PROCESSING
+        MockEmailProvider.reset_outbox()
+        res = self.client.patch(
+            f"/api/admin/orders/{order.order_number}/",
+            {"status": "processing", "note": "Tailoring garment"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        proc_emails = [m for m in MockEmailProvider.outbox if "Atelier Preparation" in m["subject"]]
+        self.assertEqual(len(proc_emails), 1)
+        self.assertEqual(proc_emails[0]["to"], "buyer@example.ph")
+
+        # 2. Transition: PROCESSING -> SHIPPED
+        MockEmailProvider.reset_outbox()
         res = self.client.patch(
             f"/api/admin/orders/{order.order_number}/",
             {
@@ -171,11 +250,114 @@ class TransactionalEmailTests(TestCase):
             format="json",
         )
         self.assertEqual(res.status_code, status.HTTP_200_OK)
-
         shipped_emails = [m for m in MockEmailProvider.outbox if "Has Shipped" in m["subject"]]
         self.assertEqual(len(shipped_emails), 1)
-        self.assertEqual(shipped_emails[0]["to"], "buyer@example.ph")
         self.assertIn("LBC-55443322", shipped_emails[0]["html"])
+
+        # 3. Transition: SHIPPED -> DELIVERED
+        MockEmailProvider.reset_outbox()
+        res = self.client.patch(
+            f"/api/admin/orders/{order.order_number}/",
+            {"status": "delivered", "note": "Delivered to reception"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        deliv_emails = [m for m in MockEmailProvider.outbox if "Delivered" in m["subject"]]
+        self.assertEqual(len(deliv_emails), 1)
+        self.assertEqual(deliv_emails[0]["to"], "buyer@example.ph")
+
+    def test_customer_cancellation_triggers_email(self):
+        """Customer cancelling an order via API triggers cancellation email."""
+        order = Order.objects.create(
+            order_number="STU-99004",
+            user=self.customer,
+            customer_email=self.customer.email,
+            customer_name="Camila Reyes",
+            status=Order.STATUS_PENDING,
+            total=Decimal("4500.00"),
+            subtotal=Decimal("4500.00"),
+            shipping=Decimal("0.00"),
+            tax=Decimal("0.00"),
+            shipping_address={"recipient": "Camila Reyes"},
+        )
+        MockEmailProvider.reset_outbox()
+        self.client.force_authenticate(user=self.customer)
+
+        res = self.client.post(f"/api/orders/{order.order_number}/cancel/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+
+        canc_emails = [m for m in MockEmailProvider.outbox if "Order Cancellation" in m["subject"]]
+        self.assertEqual(len(canc_emails), 1)
+        self.assertEqual(canc_emails[0]["to"], self.customer.email)
+
+    def test_dispatch_email_safely_handles_errors_gracefully(self):
+        """Invalid emails or provider exceptions are caught safely without raising."""
+        # 1. None message
+        res = dispatch_email_safely(None)
+        self.assertFalse(res.success)
+        self.assertEqual(res.error, "No message provided")
+
+        # 2. Missing or malformed email
+        invalid_msg = EmailMessage(
+            to_email="not-an-email",
+            subject="Test",
+            html_body="<p>Test</p>",
+            text_body="Test",
+        )
+        res_inv = dispatch_email_safely(invalid_msg)
+        self.assertFalse(res_inv.success)
+        self.assertIn("Invalid recipient email", res_inv.error)
+
+        # 3. Provider failure exception
+        valid_msg = EmailMessage(
+            to_email="client@example.ph",
+            subject="Test Error Handling",
+            html_body="<p>Test</p>",
+            text_body="Test",
+        )
+        with patch.object(MockEmailProvider, "send", side_effect=RuntimeError("SMTP connection dropped")):
+            res_fail = dispatch_email_safely(valid_msg)
+            self.assertFalse(res_fail.success)
+            self.assertIn("SMTP connection dropped", res_fail.error)
+
+    def test_console_email_provider(self):
+        """Console provider formats email and logs safely without throwing."""
+        console_p = ConsoleEmailProvider()
+        msg = EmailMessage(
+            to_email="console.test@studio-atelier.ph",
+            subject="Console Dev Test",
+            html_body="<p>Console Body</p>",
+            text_body="Console Body",
+        )
+        result = console_p.send(msg)
+        self.assertTrue(result.success)
+        self.assertEqual(result.provider, "console")
+
+    def test_account_password_reset_and_verification_emails(self):
+        """Account auth actions trigger password reset and verification emails."""
+        # 1. Password reset
+        MockEmailProvider.reset_outbox()
+        res_reset = self.client.post(
+            "/api/auth/password/reset/",
+            {"email": "client@example.ph"},
+            format="json",
+        )
+        self.assertEqual(res_reset.status_code, status.HTTP_200_OK)
+        reset_emails = [m for m in MockEmailProvider.outbox if "Reset Your Studio Atelier Password" in m["subject"]]
+        self.assertEqual(len(reset_emails), 1)
+        self.assertEqual(reset_emails[0]["to"], "client@example.ph")
+
+        # 2. Resend verification
+        MockEmailProvider.reset_outbox()
+        res_ver = self.client.post(
+            "/api/auth/email/resend/",
+            {"email": "client@example.ph"},
+            format="json",
+        )
+        self.assertEqual(res_ver.status_code, status.HTTP_200_OK)
+        ver_emails = [m for m in MockEmailProvider.outbox if "Verify Your Studio Atelier Account" in m["subject"]]
+        self.assertEqual(len(ver_emails), 1)
+        self.assertEqual(ver_emails[0]["to"], "client@example.ph")
 
     def test_public_contact_endpoint(self):
         """POST /api/contact/ validates input and dispatches confirmation email."""

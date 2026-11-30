@@ -20,10 +20,13 @@ from apps.accounts.serializers import AddressSerializer, UserSerializer
 from apps.catalog.models import Product, ProductVariant, StoreSettings
 from apps.common.money import cents_to_str, from_cents, to_cents
 from apps.core.emails import (
-    get_email_provider,
+    dispatch_email_safely,
     build_order_confirmation_email,
     build_payment_receipt_email,
+    build_order_processing_email,
     build_order_shipped_email,
+    build_order_delivered_email,
+    build_order_cancelled_email,
 )
 from apps.orders.models import (
 
@@ -64,10 +67,7 @@ logger = logging.getLogger("studio.orders")
 
 def _dispatch_email_safely(email_message):
     """Deliver an email message safely without failing parent workflows on network or provider error."""
-    try:
-        get_email_provider().send(email_message)
-    except Exception as exc:
-        logger.warning(f"Failed to deliver email '{getattr(email_message, 'subject', '')}': {exc}")
+    return dispatch_email_safely(email_message)
 
 
 
@@ -572,6 +572,7 @@ def cancel_order(request, order_number):
         Coupon.objects.filter(pk=order.coupon.pk, uses__gt=0).update(uses=F("uses") - 1)
 
     order.save(update_fields=["status", "payment_status", "timeline", "is_stock_deducted"])
+    dispatch_email_safely(build_order_cancelled_email(order, reason="Cancelled by customer"))
     return Response(OrderSerializer(order).data)
 
 
@@ -723,16 +724,37 @@ def admin_order_detail(request, order_number):
             order.status = new_status
             order.timeline = [*order.timeline, {"status": new_status, "at": timezone.now().isoformat(), "note": note}]
 
-            # Notify customer if transitioned to shipped
-            if new_status == Order.STATUS_SHIPPED:
-                carrier_val = data.get("carrier") or order.carrier or "LBC Express"
-                track_val = data.get("tracking_number") or order.tracking_number
-                _dispatch_email_safely(build_order_shipped_email(order, tracking_number=track_val, carrier=carrier_val))
         if "tracking_number" in data:
             order.tracking_number = data["tracking_number"] or None
             if data.get("carrier"):
                 order.carrier = data["carrier"]
-        order.save(update_fields=update_fields)
+
+        if new_status and new_status != order.status:
+            # Already handled status above if branch was taken, order status is updated
+            pass
+
+        order.save(update_fields=update_fields if new_status else ["tracking_number", "carrier"])
+
+        # Transactional notification triggers on real status change
+        if new_status:
+            if new_status == Order.STATUS_PAID:
+                dispatch_email_safely(
+                    build_payment_receipt_email(
+                        order,
+                        transaction_id="manual_verification",
+                        method_label="Manual Staff Verification",
+                    )
+                )
+            elif new_status == Order.STATUS_PROCESSING:
+                dispatch_email_safely(build_order_processing_email(order))
+            elif new_status == Order.STATUS_SHIPPED:
+                carrier_val = order.carrier or "LBC Express"
+                track_val = order.tracking_number
+                dispatch_email_safely(build_order_shipped_email(order, tracking_number=track_val, carrier=carrier_val))
+            elif new_status == Order.STATUS_DELIVERED:
+                dispatch_email_safely(build_order_delivered_email(order))
+            elif new_status == Order.STATUS_CANCELLED:
+                dispatch_email_safely(build_order_cancelled_email(order, reason=note))
     return Response(OrderSerializer(order).data)
 
 
@@ -908,8 +930,19 @@ def paymongo_webhook(request):
         # Handle successful payment
         if event_type in ("checkout_session.payment.paid", "payment.paid"):
             if locked_order.status in (Order.STATUS_PAID, Order.STATUS_PROCESSING, Order.STATUS_SHIPPED, Order.STATUS_DELIVERED):
-                # Already paid, idempotent return
-                pass
+                # Already confirmed, return idempotently without duplicate notifications
+                PaymentWebhookEvent.objects.get_or_create(
+                    event_id=event_id,
+                    defaults={
+                        "provider": "paymongo",
+                        "event_type": event_type,
+                        "order_number": locked_order.order_number,
+                        "payment_reference": payment_reference or "",
+                        "status": PaymentWebhookEvent.STATUS_PROCESSED,
+                        "payload": verification.raw_event,
+                    },
+                )
+                return JsonResponse({"ok": True, "detail": "Order already confirmed"}, status=200)
             else:
                 # Ensure stock is safely deducted
                 if not locked_order.is_stock_deducted:

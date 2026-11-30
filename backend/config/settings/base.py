@@ -159,10 +159,20 @@ CLOUDINARY_SECURE = env.bool("CLOUDINARY_SECURE", default=True)
 CLOUDINARY_UPLOAD_FOLDER = env("CLOUDINARY_UPLOAD_FOLDER", default="studio/products")
 MEDIA_MAX_UPLOAD_SIZE_MB = env.int("MEDIA_MAX_UPLOAD_SIZE_MB", default=8)
 
-# --- Transactional Emails (Mock / Resend / SMTP) --------------------------
+# --- Transactional Emails (Mock / Console / Resend / SMTP) ----------------
 EMAIL_PROVIDER = env("EMAIL_PROVIDER", default="mock")
 DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="Studio Atelier <concierge@studio-atelier.ph>")
 RESEND_API_KEY = env("RESEND_API_KEY", default="")
+
+# Django core SMTP backend settings (used when EMAIL_PROVIDER=smtp)
+EMAIL_BACKEND = env("EMAIL_BACKEND", default="django.core.mail.backends.smtp.EmailBackend")
+EMAIL_HOST = env("EMAIL_HOST", default="localhost")
+EMAIL_PORT = env.int("EMAIL_PORT", default=587)
+EMAIL_HOST_USER = env("EMAIL_HOST_USER", default="")
+EMAIL_HOST_PASSWORD = env("EMAIL_HOST_PASSWORD", default="")
+EMAIL_USE_TLS = env.bool("EMAIL_USE_TLS", default=True)
+EMAIL_USE_SSL = env.bool("EMAIL_USE_SSL", default=False)
+EMAIL_TIMEOUT = env.int("EMAIL_TIMEOUT", default=10)
 
 
 

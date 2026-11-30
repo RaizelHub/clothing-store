@@ -9,6 +9,11 @@ from rest_framework.response import Response
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import Address, check_demo_token, demo_token
+from apps.core.emails import (
+    dispatch_email_safely,
+    build_password_reset_email,
+    build_account_verification_email,
+)
 from .serializers import (
     AddressSerializer,
     ChangePasswordSerializer,
@@ -51,10 +56,12 @@ def register(request):
         last_name=ser.validated_data.get("last_name", ""),
         email_verified=False,
     )
+    v_token = demo_token("mverify", user.pk)
+    dispatch_email_safely(build_account_verification_email(user, v_token))
     data = {
         **_issue_tokens(user),
         "user": UserSerializer(user).data,
-        "demo_verification_token": demo_token("mverify", user.pk),
+        "demo_verification_token": v_token,
     }
     return Response(data, status=status.HTTP_201_CREATED)
 
@@ -127,10 +134,12 @@ def request_password_reset(request):
     user = User.objects.filter(email=email).first()
     if not user:
         return Response({"detail": "If an account with that email exists, a reset link has been sent."})
+    token = demo_token("mreset", user.pk)
+    dispatch_email_safely(build_password_reset_email(user, token))
     return Response(
         {
             "detail": "Password reset email sent.",
-            "demo_reset_token": demo_token("mreset", user.pk),
+            "demo_reset_token": token,
             "demo_email": email,
         }
     )
@@ -176,7 +185,9 @@ def resend_verification(request):
         return Response({"detail": "If an account with that email exists, a verification email has been sent."})
     if user.email_verified:
         return Response({"detail": "Email already verified."})
-    return Response({"demo_verification_token": demo_token("mverify", user.pk), "demo_email": email})
+    token = demo_token("mverify", user.pk)
+    dispatch_email_safely(build_account_verification_email(user, token))
+    return Response({"demo_verification_token": token, "demo_email": email})
 
 
 # --- Addresses ---------------------------------------------------------------
