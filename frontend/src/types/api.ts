@@ -352,23 +352,38 @@ export interface Review {
 // --- Admin ----------------------------------------------------------------
 
 export interface DashboardStats {
+  currency: string;
   revenue_total: string;
   revenue_30d: string;
   orders_30d: number;
+  total_orders: number;
+  paid_orders_count: number;
+  pending_orders: number;
+  awaiting_fulfillment_orders: number;
+  completed_orders: number;
+  cancelled_orders: number;
   orders_by_status: Record<OrderStatus, number>;
   top_products: { name: string; units: number; revenue: string }[];
+  low_stock_threshold: number;
+  low_stock_variants_count: number;
+  out_of_stock_variants_count: number;
+  low_stock_products_count: number;
+  out_of_stock_products_count: number;
   low_stock: LowStockVariant[];
   recent_orders: Order[];
   customer_count: number;
 }
 
 export interface LowStockVariant {
+  variant_id: number;
+  product_id: number;
   sku: string;
   product_name: string;
   color_name: string;
   size_name: string;
   stock: number;
   threshold: number;
+  is_out_of_stock: boolean;
 }
 
 // --- Settings / misc -------------------------------------------------------

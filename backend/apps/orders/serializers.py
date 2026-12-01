@@ -215,9 +215,12 @@ class NewsletterSerializer(serializers.ModelSerializer):
 
 
 class LowStockSerializer(serializers.Serializer):
+    variant_id = serializers.IntegerField()
+    product_id = serializers.IntegerField()
     sku = serializers.CharField()
     product_name = serializers.CharField()
     color_name = serializers.CharField()
     size_name = serializers.CharField()
     stock = serializers.IntegerField()
     threshold = serializers.IntegerField()
+    is_out_of_stock = serializers.BooleanField()

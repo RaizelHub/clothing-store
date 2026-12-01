@@ -798,7 +798,7 @@ def admin_inventory(request):
     rows = []
     variants = ProductVariant.objects.select_related("product", "color", "size").order_by("product_id", "id")
     for v in variants:
-        low = v.stock < threshold
+        low = v.stock <= threshold
         if low_only and not low:
             continue
         rows.append(

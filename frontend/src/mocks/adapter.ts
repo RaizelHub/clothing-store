@@ -367,6 +367,17 @@ function orderShape(o: DBOrder): Order {
     billing_same_as_shipping: o.billing_same_as_shipping,
     shipping_method: o.shipping_method,
     payment_method: o.payment_method,
+    payment_provider: o.payment_provider,
+    payment_reference: o.payment_reference,
+    payment_transaction_id: o.payment_transaction_id,
+    payment_status:
+      o.payment_status ??
+      (["paid", "processing", "shipped", "delivered"].includes(o.status)
+        ? "paid"
+        : ["cancelled", "refunded", "failed", "expired"].includes(o.status)
+          ? o.status
+          : "pending"),
+    is_stock_deducted: o.is_stock_deducted,
     tracking_number: o.tracking_number,
     carrier: o.carrier,
     timeline: o.timeline,
@@ -642,15 +653,29 @@ function buildOrder(
 
 function dashboardStats(db: DBState): DashboardStats {
   const revenueStatuses: OrderStatus[] = ["paid", "processing", "shipped", "delivered"];
-  const counted = db.orders.filter((o) => revenueStatuses.includes(o.status));
+  const invalidPaymentStatuses = new Set(["failed", "cancelled", "refunded", "expired"]);
+  const counted = db.orders.filter(
+    (o) =>
+      revenueStatuses.includes(o.status) &&
+      !invalidPaymentStatuses.has((o.payment_status ?? "").toLowerCase())
+  );
   const revenueTotal = counted.reduce((s, o) => s + Math.round(parseFloat(o.total) * 100), 0);
   const since30 = Date.now() - 30 * 864e5;
-  const recent = db.orders.filter((o) => new Date(o.created_at).getTime() >= since30);
-  const recentRevenue = recent.reduce((s, o) => s + (revenueStatuses.includes(o.status) ? Math.round(parseFloat(o.total) * 100) : 0), 0);
+  const recentPaid = counted.filter((o) => new Date(o.created_at).getTime() >= since30);
+  const recentRevenue = recentPaid.reduce((s, o) => s + Math.round(parseFloat(o.total) * 100), 0);
   const byStatus = Object.fromEntries(ORDER_STATUSES.map((st) => [st, db.orders.filter((o) => o.status === st).length])) as Record<
     OrderStatus,
     number
   >;
+
+  const totalOrders = db.orders.length;
+  const paidOrdersCount = revenueStatuses.reduce((sum, st) => sum + (byStatus[st] ?? 0), 0);
+  const pendingOrders = (byStatus.pending ?? 0) + (byStatus.requires_action ?? 0);
+  const awaitingFulfillmentOrders = (byStatus.paid ?? 0) + (byStatus.processing ?? 0);
+  const completedOrders = byStatus.delivered ?? 0;
+  const cancelledOrders =
+    (byStatus.cancelled ?? 0) + (byStatus.refunded ?? 0) + (byStatus.failed ?? 0) + (byStatus.expired ?? 0);
+
   const top: Record<string, { units: number; revenue: number }> = {};
   for (const o of counted) {
     for (const it of o.items) {
@@ -661,28 +686,59 @@ function dashboardStats(db: DBState): DashboardStats {
     }
   }
   const threshold = db.settings.low_stock_threshold;
+  const allVariants = db.products.flatMap((p) => p.variants);
+  const outOfStockVariantsCount = allVariants.filter((v) => v.stock === 0).length;
+  const lowStockVariantsCount = allVariants.filter((v) => v.stock > 0 && v.stock <= threshold).length;
+
+  let outOfStockProductsCount = 0;
+  let lowStockProductsCount = 0;
+  for (const p of db.products) {
+    const productTotalStock = p.variants.reduce((sum, v) => sum + v.stock, 0);
+    if (productTotalStock === 0) {
+      outOfStockProductsCount += 1;
+    } else if (p.variants.some((v) => v.stock <= threshold)) {
+      lowStockProductsCount += 1;
+    }
+  }
+
   const lowStock = db.products.flatMap((p) =>
     p.variants
       .filter((v) => v.stock <= threshold)
       .map((v) => ({
+        variant_id: v.id,
+        product_id: p.id,
         sku: v.sku,
         product_name: p.name,
         color_name: db.colors.find((c) => c.id === v.color_id)?.name ?? "",
         size_name: db.sizes.find((s) => s.id === v.size_id)?.name ?? "",
         stock: v.stock,
         threshold,
+        is_out_of_stock: v.stock === 0,
       }))
   );
+
   return {
+    currency: db.settings.currency || "PHP",
     revenue_total: centsToStr(revenueTotal),
     revenue_30d: centsToStr(recentRevenue),
-    orders_30d: recent.length,
+    orders_30d: recentPaid.length,
+    total_orders: totalOrders,
+    paid_orders_count: paidOrdersCount,
+    pending_orders: pendingOrders,
+    awaiting_fulfillment_orders: awaitingFulfillmentOrders,
+    completed_orders: completedOrders,
+    cancelled_orders: cancelledOrders,
     orders_by_status: byStatus,
     top_products: Object.entries(top)
-      .sort((a, b) => b[1].revenue - a[1].revenue)
+      .sort((a, b) => b[1].revenue - a[1].revenue || b[1].units - a[1].units)
       .slice(0, 5)
       .map(([name, v]) => ({ name, units: v.units, revenue: centsToStr(v.revenue) })),
-    low_stock: lowStock.sort((a, b) => a.stock - b.stock),
+    low_stock_threshold: threshold,
+    low_stock_variants_count: lowStockVariantsCount,
+    out_of_stock_variants_count: outOfStockVariantsCount,
+    low_stock_products_count: lowStockProductsCount,
+    out_of_stock_products_count: outOfStockProductsCount,
+    low_stock: lowStock.sort((a, b) => a.stock - b.stock || a.variant_id - b.variant_id).slice(0, 50),
     recent_orders: [...db.orders].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 6).map(orderShape),
     customer_count: db.users.filter((u) => !u.is_staff).length,
   };
@@ -1448,6 +1504,8 @@ const routes: MockRoute[] = [
             }
             o.is_stock_deducted = false;
           }
+        } else if (newStatus === "refunded" || newStatus === "failed" || newStatus === "expired") {
+          o.payment_status = newStatus;
         }
         o.status = newStatus;
         o.timeline.push({ status: newStatus, at: new Date().toISOString(), note: body.note ? String(body.note) : null });

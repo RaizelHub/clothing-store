@@ -597,59 +597,122 @@ def admin_stats(request):
     _require_staff(request)
     now = timezone.now()
     thirty_days_ago = now - timedelta(days=30)
-    paid_statuses = [Order.STATUS_PAID, Order.STATUS_PROCESSING, Order.STATUS_SHIPPED, Order.STATUS_DELIVERED]
 
-    active_orders = Order.objects.filter(status__in=paid_statuses)
-    revenue_total = cents_to_str(to_cents(active_orders.aggregate(t=Coalesce(Sum("total"), Decimal("0.00")))["t"]))
-    recent = active_orders.filter(created_at__gte=thirty_days_ago)
-    revenue_30d = cents_to_str(to_cents(recent.aggregate(t=Coalesce(Sum("total"), Decimal("0.00")))["t"]))
-    orders_30d = recent.count()
+    # Revenue-recognized lifecycle statuses (excludes pending, cancelled, refunded, failed, expired, requires_action).
+    # Also explicitly guards against any order whose payment_status was marked failed/cancelled/refunded/expired.
+    paid_statuses = [Order.STATUS_PAID, Order.STATUS_PROCESSING, Order.STATUS_SHIPPED, Order.STATUS_DELIVERED]
+    invalid_payment_statuses = ["failed", "cancelled", "refunded", "expired"]
+
+    active_orders = Order.objects.filter(status__in=paid_statuses).exclude(
+        payment_status__in=invalid_payment_statuses
+    )
+    rev_agg = active_orders.aggregate(
+        total_rev=Coalesce(Sum("total"), Decimal("0.00")),
+        rev_30d=Coalesce(Sum("total", filter=Q(created_at__gte=thirty_days_ago)), Decimal("0.00")),
+        ord_30d=Count("id", filter=Q(created_at__gte=thirty_days_ago)),
+    )
+    revenue_total = cents_to_str(to_cents(rev_agg["total_rev"]))
+    revenue_30d = cents_to_str(to_cents(rev_agg["rev_30d"]))
+    orders_30d = rev_agg["ord_30d"]
 
     status_counts = {s: 0 for s in [s[0] for s in Order.STATUS_CHOICES]}
     for row in Order.objects.values("status").annotate(n=Count("id")):
         status_counts[row["status"]] = row["n"]
 
-    top = []
+    total_orders = sum(status_counts.values())
+    paid_orders_count = sum(status_counts[s] for s in paid_statuses)
+    pending_orders = status_counts[Order.STATUS_PENDING] + status_counts[Order.STATUS_REQUIRES_ACTION]
+    awaiting_fulfillment_orders = status_counts[Order.STATUS_PAID] + status_counts[Order.STATUS_PROCESSING]
+    completed_orders = status_counts[Order.STATUS_DELIVERED]
+    cancelled_orders = (
+        status_counts[Order.STATUS_CANCELLED]
+        + status_counts[Order.STATUS_REFUNDED]
+        + status_counts[Order.STATUS_FAILED]
+        + status_counts[Order.STATUS_EXPIRED]
+    )
+
     top_rows = (
-        OrderItem.objects.filter(order__status__in=paid_statuses)
+        OrderItem.objects.filter(order__in=active_orders)
         .values("product_name")
         .annotate(
             units=Sum("quantity"),
-            revenue=Sum(F("quantity") * F("unit_price"), output_field=DecimalField(max_digits=10, decimal_places=2)),
+            revenue=Sum(F("quantity") * F("unit_price"), output_field=DecimalField(max_digits=12, decimal_places=2)),
         )
-        .order_by("-units")[:5]
+        .order_by("-revenue", "-units")[:5]
     )
     top = [
         {"name": r["product_name"], "units": r["units"], "revenue": cents_to_str(to_cents(Decimal(str(r["revenue"]))))}
         for r in top_rows
     ]
 
-    threshold = StoreSettings.get_solo().low_stock_threshold
-    low = []
-    for v in ProductVariant.objects.select_related("product", "color", "size").order_by("stock"):
-        if v.stock < threshold:
-            low.append(
-                {
-                    "sku": v.sku,
-                    "product_name": v.product.name,
-                    "color_name": v.color.name,
-                    "size_name": v.size.name,
-                    "stock": v.stock,
-                    "threshold": threshold,
-                }
-            )
+    settings_obj = StoreSettings.get_solo()
+    threshold = settings_obj.low_stock_threshold
 
-    recent_orders = Order.objects.prefetch_related("items").order_by("-created_at")[:5]
+    variant_stock_agg = ProductVariant.objects.aggregate(
+        oos=Count("id", filter=Q(stock=0)),
+        low=Count("id", filter=Q(stock__gt=0, stock__lte=threshold)),
+    )
+    out_of_stock_variants_count = variant_stock_agg["oos"]
+    low_stock_variants_count = variant_stock_agg["low"]
+
+    product_stock_rows = list(
+        Product.objects.annotate(
+            total_stock=Coalesce(Sum("variants__stock"), 0),
+            alert_var_count=Count("variants", filter=Q(variants__stock__lte=threshold)),
+        ).values("total_stock", "alert_var_count")
+    )
+    out_of_stock_products_count = sum(1 for r in product_stock_rows if r["total_stock"] == 0)
+    low_stock_products_count = sum(
+        1 for r in product_stock_rows if r["total_stock"] > 0 and r["alert_var_count"] > 0
+    )
+
+    alert_variants = (
+        ProductVariant.objects.filter(stock__lte=threshold)
+        .select_related("product", "color", "size")
+        .order_by("stock", "id")[:50]
+    )
+    low = [
+        {
+            "variant_id": v.id,
+            "product_id": v.product_id,
+            "sku": v.sku,
+            "product_name": v.product.name,
+            "color_name": v.color.name,
+            "size_name": v.size.name,
+            "stock": v.stock,
+            "threshold": threshold,
+            "is_out_of_stock": v.stock == 0,
+        }
+        for v in alert_variants
+    ]
+
+    recent_orders = (
+        Order.objects.select_related("coupon")
+        .prefetch_related("items")
+        .order_by("-created_at")[:6]
+    )
 
     from django.contrib.auth import get_user_model
 
     return Response(
         {
+            "currency": settings_obj.currency,
             "revenue_total": revenue_total,
             "revenue_30d": revenue_30d,
             "orders_30d": orders_30d,
+            "total_orders": total_orders,
+            "paid_orders_count": paid_orders_count,
+            "pending_orders": pending_orders,
+            "awaiting_fulfillment_orders": awaiting_fulfillment_orders,
+            "completed_orders": completed_orders,
+            "cancelled_orders": cancelled_orders,
             "orders_by_status": status_counts,
             "top_products": top,
+            "low_stock_threshold": threshold,
+            "low_stock_variants_count": low_stock_variants_count,
+            "out_of_stock_variants_count": out_of_stock_variants_count,
+            "low_stock_products_count": low_stock_products_count,
+            "out_of_stock_products_count": out_of_stock_products_count,
             "low_stock": LowStockSerializer(low, many=True).data,
             "recent_orders": OrderSerializer(recent_orders, many=True).data,
             "customer_count": get_user_model().objects.filter(is_staff=False).count(),
@@ -692,8 +755,10 @@ def admin_order_detail(request, order_number):
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
         new_status = data.get("status")
+        status_changed = bool(new_status and new_status != order.status)
         update_fields = ["status", "timeline", "tracking_number", "carrier", "payment_status", "is_stock_deducted"]
-        if new_status and new_status != order.status:
+        note = None
+        if status_changed:
             allowed = VALID_ORDER_TRANSITIONS.get(order.status, [])
             if new_status not in allowed:
                 raise ValidationError({"status": [f"Cannot transition order from '{order.status}' to '{new_status}'."]})
@@ -718,6 +783,9 @@ def admin_order_detail(request, order_number):
                     order.is_stock_deducted = False
                 if order.coupon:
                     Coupon.objects.filter(pk=order.coupon.pk, uses__gt=0).update(uses=F("uses") - 1)
+            elif new_status in (Order.STATUS_REFUNDED, Order.STATUS_FAILED, Order.STATUS_EXPIRED):
+                note = data.get("note") or f"Marked {new_status} by staff ({request.user.email})"
+                order.payment_status = new_status
             else:
                 note = data.get("note") or None
 
@@ -729,14 +797,10 @@ def admin_order_detail(request, order_number):
             if data.get("carrier"):
                 order.carrier = data["carrier"]
 
-        if new_status and new_status != order.status:
-            # Already handled status above if branch was taken, order status is updated
-            pass
-
-        order.save(update_fields=update_fields if new_status else ["tracking_number", "carrier"])
+        order.save(update_fields=update_fields if status_changed else ["tracking_number", "carrier"])
 
         # Transactional notification triggers on real status change
-        if new_status:
+        if status_changed:
             if new_status == Order.STATUS_PAID:
                 dispatch_email_safely(
                     build_payment_receipt_email(
