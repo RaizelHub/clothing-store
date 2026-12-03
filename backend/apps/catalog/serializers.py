@@ -9,7 +9,20 @@ from rest_framework import serializers
 
 from apps.common.money import from_cents, to_str
 
-from .models import Category, Color, Collection, Outfit, OutfitItem, Product, ProductImage, ProductVariant, Review, Size, StoreSettings
+from .models import (
+    BackInStockSubscription,
+    Category,
+    Color,
+    Collection,
+    Outfit,
+    OutfitItem,
+    Product,
+    ProductImage,
+    ProductVariant,
+    Review,
+    Size,
+    StoreSettings,
+)
 
 
 
@@ -305,6 +318,38 @@ class InventoryRowSerializer(serializers.Serializer):
     stock = serializers.IntegerField()
     low = serializers.BooleanField()
     threshold = serializers.IntegerField()
+    active_waitlist_count = serializers.IntegerField(default=0)
+    notified_waitlist_count = serializers.IntegerField(default=0)
+
+
+class BackInStockSubscriptionSerializer(serializers.ModelSerializer):
+    product_id = serializers.IntegerField(source="product.id", read_only=True)
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    product_slug = serializers.CharField(source="product.slug", read_only=True)
+    variant_id = serializers.IntegerField(source="variant.id", read_only=True)
+    sku = serializers.CharField(source="variant.sku", read_only=True)
+    color_name = serializers.CharField(source="variant.color.name", read_only=True)
+    size_name = serializers.CharField(source="variant.size.name", read_only=True)
+    variant_stock = serializers.IntegerField(source="variant.stock", read_only=True)
+
+    class Meta:
+        model = BackInStockSubscription
+        fields = [
+            "id",
+            "email",
+            "product_id",
+            "product_name",
+            "product_slug",
+            "variant_id",
+            "sku",
+            "color_name",
+            "size_name",
+            "variant_stock",
+            "status",
+            "created_at",
+            "notified_at",
+        ]
+        read_only_fields = fields
 
 
 # --- Shop the Look / Outfit Serializers -------------------------------------

@@ -23,9 +23,6 @@ export function VariantPicker({
   onSize,
   onOpenSizeGuide,
 }: VariantPickerProps) {
-  const stockFor = (colorId: number, sizeId: number) =>
-    variants.find((v) => v.color.id === colorId && v.size.id === sizeId)?.stock ?? 0;
-
   const currentVariant =
     selectedColorId !== null && selectedSizeId !== null
       ? variants.find((v) => v.color.id === selectedColorId && v.size.id === selectedSizeId)
@@ -56,14 +53,13 @@ export function VariantPicker({
                   key={c.id}
                   type="button"
                   aria-pressed={on}
-                  disabled={!hasStock}
-                  title={hasStock ? c.name : `${c.name} — Sold Out`}
+                  title={hasStock ? c.name : `${c.name} — Sold Out (Notify Me)`}
                   aria-label={hasStock ? `Colour ${c.name}` : `Colour ${c.name}, Sold out`}
                   onClick={() => onColor(c.id)}
                   className={cn(
                     "size-7 rounded-full border border-stone-300 transition-all duration-200 relative",
                     on && "ring-1 ring-ink ring-offset-2 ring-offset-paper scale-110",
-                    !hasStock && "cursor-not-allowed opacity-35"
+                    !hasStock && "opacity-45"
                   )}
                   style={{ backgroundColor: c.hex }}
                 />
@@ -95,21 +91,27 @@ export function VariantPicker({
         <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 font-mono">
           {sizes.map((s) => {
             const inSelection = selectedColorId !== null;
-            const stock = inSelection ? stockFor(selectedColorId, s.id) : 0;
-            const out = inSelection && stock === 0;
+            const matched = inSelection
+              ? variants.find((v) => v.color.id === selectedColorId && v.size.id === s.id)
+              : undefined;
+            const stock = matched?.stock ?? 0;
+            const missingVariant = inSelection && !matched;
+            const out = inSelection && Boolean(matched) && stock === 0;
             const on = selectedSizeId === s.id;
             return (
               <button
                 key={s.id}
                 type="button"
                 aria-pressed={on}
-                disabled={inSelection && out}
+                disabled={missingVariant}
                 title={
-                  out
-                    ? `${s.name} — Sold Out`
-                    : inSelection
-                      ? `${s.name} — ${stock} in stock`
-                      : s.name
+                  missingVariant
+                    ? `${s.name} — Unavailable`
+                    : out
+                      ? `${s.name} — Sold Out (Notify Me)`
+                      : inSelection
+                        ? `${s.name} — ${stock} in stock`
+                        : s.name
                 }
                 aria-label={
                   out
@@ -120,10 +122,14 @@ export function VariantPicker({
                 className={cn(
                   "border py-2.5 text-xs uppercase tracking-wider transition-all duration-200 relative",
                   on
-                    ? "border-ink bg-ink text-paper font-semibold shadow-xs"
-                    : out
-                      ? "cursor-not-allowed border-stone-200 text-stone-300 line-through bg-stone-50/70 opacity-60"
-                      : "border-stone-200 text-stone-800 hover:border-stone-400 bg-paper"
+                    ? out
+                      ? "border-ink bg-stone-800 text-paper font-semibold line-through"
+                      : "border-ink bg-ink text-paper font-semibold shadow-xs"
+                    : missingVariant
+                      ? "cursor-not-allowed border-stone-200 text-stone-300 bg-stone-50/70 opacity-50"
+                      : out
+                        ? "border-stone-200 text-stone-400 line-through bg-stone-50/70 hover:border-stone-400"
+                        : "border-stone-200 text-stone-800 hover:border-stone-400 bg-paper"
                 )}
               >
                 {s.name}

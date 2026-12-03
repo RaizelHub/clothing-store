@@ -1,6 +1,8 @@
 import { apiClient } from "./client";
 import type {
   Address,
+  AdminBackInStockResponse,
+  BackInStockStatus,
   Collection,
   Coupon,
   Customer,
@@ -238,6 +240,8 @@ export interface InventoryRow {
   stock: number;
   low: boolean;
   threshold: number;
+  active_waitlist_count?: number;
+  notified_waitlist_count?: number;
 }
 
 export async function getInventory(lowOnly = false): Promise<InventoryRow[]> {
@@ -245,8 +249,22 @@ export async function getInventory(lowOnly = false): Promise<InventoryRow[]> {
   return data;
 }
 
-export async function updateInventory(variant_id: number, stock: number): Promise<{ variant_id: number; stock: number }> {
-  const { data } = await apiClient.patch<{ variant_id: number; stock: number }>(`/admin/inventory/${variant_id}/`, { stock });
+export async function updateInventory(
+  variant_id: number,
+  stock: number
+): Promise<{ variant_id: number; stock: number; notified_count?: number }> {
+  const { data } = await apiClient.patch<{ variant_id: number; stock: number; notified_count?: number }>(
+    `/admin/inventory/${variant_id}/`,
+    { stock }
+  );
+  return data;
+}
+
+export async function getAdminBackInStock(params?: {
+  status?: BackInStockStatus | "all";
+  variant_id?: number;
+}): Promise<AdminBackInStockResponse> {
+  const { data } = await apiClient.get<AdminBackInStockResponse>("/admin/back-in-stock/", { params });
   return data;
 }
 

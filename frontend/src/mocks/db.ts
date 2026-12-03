@@ -1,7 +1,7 @@
 import { seedDB } from "./seed";
 
 export type DBState = ReturnType<typeof seedDB>;
-export type { DBProduct, DBVariant, DBUser, DBCartItem, DBOrder, DBOutfit, DBOutfitItem } from "./seed";
+export type { DBProduct, DBVariant, DBUser, DBCartItem, DBOrder, DBOutfit, DBOutfitItem, DBBackInStockSubscription } from "./seed";
 
 
 const KEY = "studio_mock_db_v2";
@@ -16,6 +16,12 @@ export function getDB(): DBState {
       db = JSON.parse(raw) as DBState;
       if (!db.outfits) {
         db.outfits = seedDB().outfits;
+      }
+      if (!db.backInStock) {
+        db.backInStock = [];
+      }
+      if (!db.seq.backInStock) {
+        db.seq.backInStock = 100;
       }
       return db;
     }

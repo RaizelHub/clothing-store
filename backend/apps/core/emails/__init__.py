@@ -14,6 +14,7 @@ from .templates import (
     build_order_cancelled_email,
     build_password_reset_email,
     build_account_verification_email,
+    build_back_in_stock_email,
     build_contact_acknowledgement_email,
 )
 
@@ -35,5 +36,6 @@ __all__ = [
     "build_order_cancelled_email",
     "build_password_reset_email",
     "build_account_verification_email",
+    "build_back_in_stock_email",
     "build_contact_acknowledgement_email",
 ]

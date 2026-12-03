@@ -70,6 +70,32 @@ def _dispatch_email_safely(email_message):
     return dispatch_email_safely(email_message)
 
 
+def _restore_order_stock_and_notify(order: Order) -> None:
+    """Restore deducted variant stock on order cancellation/expiry and safely trigger restock alerts."""
+    if not order.is_stock_deducted:
+        return
+    restocked: list[tuple[int, int]] = []
+    for item in order.items.all():
+        variant = ProductVariant.objects.filter(product=item.product, sku=item.sku).first()
+        if variant:
+            prev_stock = variant.stock
+            ProductVariant.objects.filter(pk=variant.pk).update(stock=F("stock") + item.quantity)
+            if prev_stock <= 0 and item.quantity > 0:
+                restocked.append((variant.pk, prev_stock))
+    order.is_stock_deducted = False
+
+    if restocked:
+        from apps.catalog.restock_notifications import notify_variant_back_in_stock
+
+        for vid, prev in restocked:
+            try:
+                v = ProductVariant.objects.select_related("product", "color", "size").filter(pk=vid).first()
+                if v and v.stock > 0:
+                    notify_variant_back_in_stock(v, prev)
+            except Exception as exc:
+                logger.warning(f"Failed to trigger back-in-stock notifications for variant {vid}: {exc}")
+
+
 
 def _guest_key_from_request(request) -> str:
     session_id = request.headers.get("x-guest-session-id") or request.META.get("HTTP_X_GUEST_SESSION_ID")
@@ -562,10 +588,7 @@ def cancel_order(request, order_number):
     order.timeline = [*order.timeline, {"status": "cancelled", "at": timezone.now().isoformat(), "note": "Cancelled by customer"}]
 
     # Restore inventory stock if deducted
-    if order.is_stock_deducted:
-        for item in order.items.all():
-            ProductVariant.objects.filter(product=item.product, sku=item.sku).update(stock=F("stock") + item.quantity)
-        order.is_stock_deducted = False
+    _restore_order_stock_and_notify(order)
 
     # Decrement coupon uses if applicable
     if order.coupon:
@@ -777,10 +800,7 @@ def admin_order_detail(request, order_number):
             elif new_status == Order.STATUS_CANCELLED and order.status != Order.STATUS_CANCELLED:
                 note = data.get("note") or f"Cancelled by staff ({request.user.email})"
                 order.payment_status = "cancelled"
-                if order.is_stock_deducted:
-                    for item in order.items.all():
-                        ProductVariant.objects.filter(product=item.product, sku=item.sku).update(stock=F("stock") + item.quantity)
-                    order.is_stock_deducted = False
+                _restore_order_stock_and_notify(order)
                 if order.coupon:
                     Coupon.objects.filter(pk=order.coupon.pk, uses__gt=0).update(uses=F("uses") - 1)
             elif new_status in (Order.STATUS_REFUNDED, Order.STATUS_FAILED, Order.STATUS_EXPIRED):
@@ -1077,10 +1097,7 @@ def paymongo_webhook(request):
                 locked_order.payment_status = "expired" if "expired" in event_type else "failed"
 
                 # Release reserved inventory
-                if locked_order.is_stock_deducted:
-                    for item in locked_order.items.all():
-                        ProductVariant.objects.filter(product=item.product, sku=item.sku).update(stock=F("stock") + item.quantity)
-                    locked_order.is_stock_deducted = False
+                _restore_order_stock_and_notify(locked_order)
 
                 # Release coupon use
                 if locked_order.coupon:

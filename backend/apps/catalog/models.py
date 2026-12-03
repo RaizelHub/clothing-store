@@ -278,3 +278,52 @@ class OutfitItem(models.Model):
 
     def __str__(self):
         return f"{self.outfit.name} — {self.product.name} (pos {self.position})"
+
+
+class BackInStockSubscription(models.Model):
+    """Stores customer requests to be notified when a specific unavailable variant is restocked."""
+
+    STATUS_ACTIVE = "active"
+    STATUS_NOTIFIED = "notified"
+    STATUS_CANCELLED = "cancelled"
+    STATUS_CHOICES = [
+        (STATUS_ACTIVE, "Active"),
+        (STATUS_NOTIFIED, "Notified"),
+        (STATUS_CANCELLED, "Cancelled"),
+    ]
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="back_in_stock_subscriptions",
+    )
+    email = models.EmailField(max_length=254, db_index=True)
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.CASCADE,
+        related_name="back_in_stock_subscriptions",
+    )
+    variant = models.ForeignKey(
+        ProductVariant,
+        on_delete=models.CASCADE,
+        related_name="back_in_stock_subscriptions",
+    )
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_ACTIVE, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    notified_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["variant", "email"],
+                condition=models.Q(status="active"),
+                name="uniq_active_back_in_stock_per_variant_email",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.email} -> {self.variant.sku} ({self.status})"

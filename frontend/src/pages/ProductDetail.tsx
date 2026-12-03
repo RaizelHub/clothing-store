@@ -5,6 +5,7 @@ import { ChevronDown, Ruler, Heart, Truck, RefreshCw } from "lucide-react";
 import { getProduct, getProducts, submitReview } from "@/api/products";
 import { ProductGallery } from "@/components/product/ProductGallery";
 import { VariantPicker } from "@/components/product/VariantPicker";
+import { BackInStockBox } from "@/components/product/BackInStockBox";
 import { SizeGuide } from "@/components/product/SizeGuide";
 import { Button } from "@/components/ui/Button";
 import { QuantityStepper, Notice, Stars, Skeleton } from "@/components/ui/misc";
@@ -276,6 +277,10 @@ export function ProductDetailPage() {
                 </div>
               )}
 
+              {selectedVariant && selectedVariant.stock === 0 && (
+                <BackInStockBox productName={product.name} variant={selectedVariant} />
+              )}
+
               {/* Guarantees */}
               <div className="grid grid-cols-2 gap-3 pt-2 text-[10.5px] uppercase tracking-widest text-stone-500 font-mono">
                 <div className="flex items-center gap-2">
@@ -332,10 +337,16 @@ export function ProductDetailPage() {
             <Button
               size="md"
               className="flex-1 py-3"
-              onClick={handleAdd}
+              onClick={() => {
+                if (selectedVariant && selectedVariant.stock === 0) {
+                  document.getElementById("back-in-stock-panel")?.scrollIntoView({ behavior: "smooth", block: "center" });
+                  return;
+                }
+                handleAdd();
+              }}
               loading={addToCart.isPending}
             >
-              Add to Bag
+              {selectedVariant && selectedVariant.stock === 0 ? "Notify Me" : "Add to Bag"}
             </Button>
           </div>
         </div>

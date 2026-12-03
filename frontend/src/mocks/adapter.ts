@@ -10,13 +10,15 @@
 import type { AxiosResponse } from "axios";
 import { AxiosError } from "axios";
 import type { InternalAxiosRequestConfig } from "axios";
-import type { DBState, DBProduct, DBVariant, DBUser, DBCartItem, DBOrder, DBOutfit, DBOutfitItem } from "./db";
+import type { DBState, DBProduct, DBVariant, DBUser, DBCartItem, DBOrder, DBOutfit, DBOutfitItem, DBBackInStockSubscription } from "./db";
 
 import { getDB, saveDB } from "./db";
 import { nextId } from "./seed";
 import { placeholderImage } from "@/lib/format";
 import type {
   Address,
+  BackInStockStatus,
+  BackInStockSubscription,
   Cart,
   CartItem,
   Category,
@@ -650,6 +652,42 @@ function buildOrder(
 }
 
 // --- admin -----------------------------------------------------------------
+
+function backInStockShape(db: DBState, sub: DBBackInStockSubscription): BackInStockSubscription {
+  const product = db.products.find((p) => p.id === sub.product_id);
+  const variant = product?.variants.find((v) => v.id === sub.variant_id);
+  const colorName = variant ? (db.colors.find((c) => c.id === variant.color_id)?.name ?? "") : "";
+  const sizeName = variant ? (db.sizes.find((s) => s.id === variant.size_id)?.name ?? "") : "";
+  return {
+    id: sub.id,
+    email: sub.email,
+    product_id: sub.product_id,
+    product_name: product?.name ?? "Product",
+    product_slug: product?.slug ?? "",
+    variant_id: sub.variant_id,
+    sku: variant?.sku ?? "",
+    color_name: colorName,
+    size_name: sizeName,
+    variant_stock: variant?.stock ?? 0,
+    status: sub.status,
+    created_at: sub.created_at,
+    notified_at: sub.notified_at,
+  };
+}
+
+function notifyMockBackInStock(db: DBState, variantId: number, prevStock: number, newStock: number): number {
+  if (prevStock > 0 || newStock <= 0) return 0;
+  const now = new Date().toISOString();
+  let notified = 0;
+  for (const sub of db.backInStock) {
+    if (sub.variant_id === variantId && sub.status === "active") {
+      sub.status = "notified";
+      sub.notified_at = now;
+      notified += 1;
+    }
+  }
+  return notified;
+}
 
 function dashboardStats(db: DBState): DashboardStats {
   const revenueStatuses: OrderStatus[] = ["paid", "processing", "shipped", "delivered"];
@@ -1790,9 +1828,11 @@ const routes: MockRoute[] = [
       if (typeof body.category_id === "number") p.category_id = body.category_id;
       if (typeof body.is_featured === "boolean") p.is_featured = body.is_featured;
       if (typeof body.is_new === "boolean") p.is_new = body.is_new;
+      const variantRestocks: { id: number; prev: number; next: number }[] = [];
       if (Array.isArray(body.variants)) {
         const colors: { color_id: number; hex: string }[] =
           (body.colors as unknown as { color_id: number; hex: string }[]) ?? [];
+        const previousById = new Map(p.variants.map((pv) => [pv.id, pv.stock]));
         p.variants = (body.variants as unknown as { color_id: number; size_id: number; sku?: string; price_override_cents?: number | null; stock: number }[]).map(
           (v) =>
             p.variants.find((old) => old.sku === v.sku && old.color_id === v.color_id && old.size_id === v.size_id) ?? {
@@ -1807,9 +1847,14 @@ const routes: MockRoute[] = [
         p.variants.forEach((pv, i) => {
           const incoming = (body.variants as unknown as { sku: string; price_override_cents?: number | null; stock: number }[])[i];
           if (incoming) {
-            pv.stock = Math.max(0, Number(incoming.stock) || 0);
+            const prev = previousById.get(pv.id) ?? 0;
+            const next = Math.max(0, Number(incoming.stock) || 0);
+            pv.stock = next;
             pv.price_override_cents = incoming.price_override_cents ?? null;
             if (incoming.sku) pv.sku = String(incoming.sku);
+            if (previousById.has(pv.id) && prev <= 0 && next > 0) {
+              variantRestocks.push({ id: pv.id, prev, next });
+            }
           }
         });
         p.colors = colors.map((c) => c.color_id);
@@ -1819,6 +1864,9 @@ const routes: MockRoute[] = [
             { id: nextId(db.seq, "image"), image: placeholderImage(p.slug, c.hex, 1), alt: `${p.slug} detail`, color: c.color_id, position: ci * 2 + 1 },
           ]);
         }
+      }
+      for (const rs of variantRestocks) {
+        notifyMockBackInStock(db, rs.id, rs.prev, rs.next);
       }
       saveDB();
       return ok(200, { ...productDetail(db, p), variants: p.variants.map((v) => variantSummary(db, p, v)) });
@@ -1830,6 +1878,115 @@ const routes: MockRoute[] = [
     handler: ({ db, me }, m) => {
       if (!me?.is_staff) fail(403, { detail: "Staff only." });
       db.products = db.products.filter((p) => p.id !== Number(m[1]));
+      saveDB();
+      return ok(204, null);
+    },
+  },
+  // --- back-in-stock notifications ---
+  {
+    method: "get",
+    pattern: /^\/back-in-stock\/?$/,
+    handler: ({ db, me, query }) => {
+      const variantId = query.get("variant_id");
+      if (variantId) {
+        const rawEmail = query.get("email") ?? me?.email ?? "";
+        const cleaned = rawEmail.trim().toLowerCase();
+        if (!cleaned) return ok(200, { subscribed: false, subscription: null });
+        const sub = db.backInStock.find(
+          (s) => s.variant_id === Number(variantId) && s.email === cleaned && s.status === "active"
+        );
+        return ok(200, { subscribed: Boolean(sub), subscription: sub ? backInStockShape(db, sub) : null });
+      }
+      if (!me) fail(401, { detail: "Authentication credentials were not provided." });
+      const list = db.backInStock
+        .filter((s) => (s.user_id === me.id || s.email === me.email.toLowerCase()) && s.status !== "cancelled")
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .map((s) => backInStockShape(db, s));
+      return ok(200, list);
+    },
+  },
+  {
+    method: "post",
+    pattern: /^\/back-in-stock\/?$/,
+    handler: ({ db, me, body }) => {
+      const vid = Number(body.variant_id);
+      if (!vid) fail(400, errField("variant_id", "Please select a variant."));
+      let foundProduct: DBProduct | undefined;
+      let foundVariant: DBVariant | undefined;
+      for (const p of db.products) {
+        const v = p.variants.find((vv) => vv.id === vid);
+        if (v) {
+          foundProduct = p;
+          foundVariant = v;
+          break;
+        }
+      }
+      if (!foundProduct || !foundVariant) fail(404, { detail: "Selected variant was not found." });
+      if (foundVariant.stock > 0) fail(400, errField("variant_id", "This variant is currently in stock and available to order."));
+
+      const rawEmail = String(body.email ?? me?.email ?? "").trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(rawEmail)) {
+        fail(400, errField("email", "Please enter a valid email address."));
+      }
+      const dup = db.backInStock.find(
+        (s) => s.variant_id === foundVariant.id && s.email === rawEmail && s.status === "active"
+      );
+      if (dup) {
+        fail(400, { detail: "You are already subscribed to back-in-stock notifications for this variant." });
+      }
+      const sub: DBBackInStockSubscription = {
+        id: nextId(db.seq, "backInStock"),
+        user_id: me?.id ?? null,
+        email: rawEmail,
+        product_id: foundProduct.id,
+        variant_id: foundVariant.id,
+        status: "active",
+        created_at: new Date().toISOString(),
+        notified_at: null,
+      };
+      db.backInStock.unshift(sub);
+      saveDB();
+      return ok(201, backInStockShape(db, sub));
+    },
+  },
+  {
+    method: "post",
+    pattern: /^\/back-in-stock\/cancel\/?$/,
+    handler: ({ db, me, body }) => {
+      const subId = body.subscription_id ? Number(body.subscription_id) : null;
+      const vid = body.variant_id ? Number(body.variant_id) : null;
+      const rawEmail = String(body.email ?? me?.email ?? "").trim().toLowerCase();
+      let sub: DBBackInStockSubscription | undefined;
+      if (subId) {
+        sub = db.backInStock.find((s) => s.id === subId && s.status === "active");
+        if (!sub) fail(404, { detail: "Active subscription not found." });
+        if (me) {
+          if (sub.user_id !== me.id && sub.email !== me.email.toLowerCase() && !me.is_staff) {
+            fail(403, { detail: "You cannot cancel another customer's subscription." });
+          }
+        } else if (sub.email !== rawEmail) {
+          fail(403, { detail: "Email does not match subscription." });
+        }
+      } else if (vid && rawEmail) {
+        sub = db.backInStock.find((s) => s.variant_id === vid && s.email === rawEmail && s.status === "active");
+        if (!sub) fail(404, { detail: "No active subscription found for this variant and email." });
+      } else {
+        fail(400, { detail: "Provide subscription_id or variant_id." });
+      }
+      sub.status = "cancelled";
+      saveDB();
+      return ok(200, { ok: true, cancelled: true, id: sub.id });
+    },
+  },
+  {
+    method: "delete",
+    pattern: /^\/back-in-stock\/(\d+)\/?$/,
+    handler: ({ db, me }, m) => {
+      if (!me) fail(401, { detail: "Authentication credentials were not provided." });
+      const sub = db.backInStock.find((s) => s.id === Number(m[1]));
+      if (!sub) fail(404, { detail: "Subscription not found." });
+      if (sub.user_id !== me.id && sub.email !== me.email.toLowerCase() && !me.is_staff) fail(403, { detail: "Not permitted." });
+      if (sub.status === "active") sub.status = "cancelled";
       saveDB();
       return ok(204, null);
     },
@@ -1852,6 +2009,8 @@ const routes: MockRoute[] = [
           stock: v.stock,
           low: v.stock <= threshold,
           threshold,
+          active_waitlist_count: db.backInStock.filter((s) => s.variant_id === v.id && s.status === "active").length,
+          notified_waitlist_count: db.backInStock.filter((s) => s.variant_id === v.id && s.status === "notified").length,
         }))
       );
       return ok(200, only === "true" ? rows.filter((r) => r.low) : rows);
@@ -1864,9 +2023,36 @@ const routes: MockRoute[] = [
       if (!me?.is_staff) fail(403, { detail: "Staff only." });
       const v = db.products.flatMap((p) => p.variants).find((vv) => vv.id === Number(m[1]));
       if (!v) fail(404, { detail: "Not found." });
-      v.stock = Math.max(0, Number(body.stock) || 0);
+      const prevStock = v.stock;
+      const nextStock = Math.max(0, Number(body.stock) || 0);
+      v.stock = nextStock;
+      const notifiedCount = notifyMockBackInStock(db, v.id, prevStock, nextStock);
       saveDB();
-      return ok(200, { variant_id: v.id, stock: v.stock });
+      return ok(200, { variant_id: v.id, stock: v.stock, notified_count: notifiedCount });
+    },
+  },
+  {
+    method: "get",
+    pattern: /^\/admin\/back-in-stock\/?$/,
+    handler: ({ db, me, query }) => {
+      if (!me?.is_staff) fail(403, { detail: "Staff only." });
+      const statusFilter = query.get("status") as BackInStockStatus | "all" | null;
+      const variantId = query.get("variant_id");
+      let list = [...db.backInStock];
+      if (statusFilter && statusFilter !== "all") {
+        list = list.filter((s) => s.status === statusFilter);
+      }
+      if (variantId) {
+        list = list.filter((s) => s.variant_id === Number(variantId));
+      }
+      return ok(200, {
+        counts: {
+          active: db.backInStock.filter((s) => s.status === "active").length,
+          notified: db.backInStock.filter((s) => s.status === "notified").length,
+          cancelled: db.backInStock.filter((s) => s.status === "cancelled").length,
+        },
+        subscriptions: list.sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 100).map((s) => backInStockShape(db, s)),
+      });
     },
   },
 

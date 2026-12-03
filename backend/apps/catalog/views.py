@@ -2,8 +2,10 @@ import re
 from datetime import timedelta
 from decimal import Decimal
 
-from django.db import transaction
-from django.db.models import Min, Q
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.validators import validate_email
+from django.db import IntegrityError, transaction
+from django.db.models import Count, Min, Q
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 from rest_framework import status
@@ -27,6 +29,7 @@ from .media_storage import (
     validate_image_file,
 )
 from .models import (
+    BackInStockSubscription,
     Category,
     Collection,
     Color,
@@ -39,10 +42,12 @@ from .models import (
     Size,
     StoreSettings,
 )
+from .restock_notifications import notify_variant_back_in_stock
 from .serializers import (
     AddOutfitToCartInputSerializer,
     AdminOutfitInputSerializer,
     AdminProductInputSerializer,
+    BackInStockSubscriptionSerializer,
     CategorySerializer,
     CollectionSerializer,
     ColorSerializer,
@@ -365,6 +370,7 @@ def _apply_admin_input(product: Product, data: dict) -> None:
     if "variants" in data:
         existing_variants = list(product.variants.all())
         seen_variant_ids = set()
+        restocked_variants: list[tuple[ProductVariant, int]] = []
         for v in data["variants"]:
             color = Color.objects.filter(pk=v["color_id"]).first()
             size = Size.objects.filter(pk=v["size_id"]).first()
@@ -376,11 +382,14 @@ def _apply_admin_input(product: Product, data: dict) -> None:
 
             matched = next((ex for ex in existing_variants if ex.color_id == color.id and ex.size_id == size.id), None)
             if matched:
+                prev_stock = matched.stock
                 matched.sku = sku
                 matched.price_override = price_override
                 matched.stock = stock
                 matched.save(update_fields=["sku", "price_override", "stock"])
                 seen_variant_ids.add(matched.id)
+                if prev_stock <= 0 < stock:
+                    restocked_variants.append((matched, prev_stock))
             else:
                 created = ProductVariant.objects.create(
                     product=product,
@@ -399,6 +408,9 @@ def _apply_admin_input(product: Product, data: dict) -> None:
                     old_v.save(update_fields=["stock"])
                 else:
                     old_v.delete()
+
+        for rv, prev_s in restocked_variants:
+            notify_variant_back_in_stock(rv, prev_s)
 
     if "images" in data:
         existing_by_id = {img.id: img for img in product.images.all()}
@@ -796,7 +808,20 @@ def admin_inventory(request):
     threshold = StoreSettings.get_solo().low_stock_threshold
     low_only = request.query_params.get("low") in ("true", "1")
     rows = []
-    variants = ProductVariant.objects.select_related("product", "color", "size").order_by("product_id", "id")
+    variants = (
+        ProductVariant.objects.select_related("product", "color", "size")
+        .annotate(
+            active_waitlist_count=Count(
+                "back_in_stock_subscriptions",
+                filter=Q(back_in_stock_subscriptions__status=BackInStockSubscription.STATUS_ACTIVE),
+            ),
+            notified_waitlist_count=Count(
+                "back_in_stock_subscriptions",
+                filter=Q(back_in_stock_subscriptions__status=BackInStockSubscription.STATUS_NOTIFIED),
+            ),
+        )
+        .order_by("product_id", "id")
+    )
     for v in variants:
         low = v.stock <= threshold
         if low_only and not low:
@@ -812,6 +837,8 @@ def admin_inventory(request):
                 "stock": v.stock,
                 "low": low,
                 "threshold": threshold,
+                "active_waitlist_count": v.active_waitlist_count,
+                "notified_waitlist_count": v.notified_waitlist_count,
             }
         )
     return Response(InventoryRowSerializer(rows, many=True).data)
@@ -820,7 +847,7 @@ def admin_inventory(request):
 @api_view(["PATCH"])
 def admin_inventory_variant(request, pk):
     _require_staff(request)
-    v = ProductVariant.objects.filter(pk=pk).first()
+    v = ProductVariant.objects.select_related("product", "color", "size").filter(pk=pk).first()
     if not v:
         raise NotFound("Not found.")
     try:
@@ -829,9 +856,191 @@ def admin_inventory_variant(request, pk):
         raise ValidationError({"stock": ["A valid integer is required."]})
     if stock < 0:
         raise ValidationError({"stock": ["Stock cannot be negative."]})
+    previous_stock = v.stock
     v.stock = stock
     v.save(update_fields=["stock"])
-    return Response({"variant_id": v.pk, "stock": v.stock})
+    notified_count = notify_variant_back_in_stock(v, previous_stock)
+    return Response({"variant_id": v.pk, "stock": v.stock, "notified_count": notified_count})
+
+
+# --- Back-in-Stock Notifications ------------------------------------------------
+
+
+def _normalize_and_validate_email(raw_email: str) -> str:
+    cleaned = str(raw_email or "").strip().lower()
+    if not cleaned:
+        raise ValidationError({"email": ["Please enter an email address."]})
+    try:
+        validate_email(cleaned)
+    except DjangoValidationError:
+        raise ValidationError({"email": ["Please enter a valid email address."]})
+    return cleaned
+
+
+@api_view(["GET", "POST"])
+@permission_classes([AllowAny])
+def back_in_stock_subscriptions(request):
+    """
+    GET /api/back-in-stock/?variant_id=<id>&email=<email> -> check active subscription status
+    GET /api/back-in-stock/ (authenticated) -> list current user's subscriptions
+    POST /api/back-in-stock/ -> subscribe to back-in-stock alerts for an out-of-stock variant
+    """
+    if request.method == "GET":
+        variant_id = request.query_params.get("variant_id")
+        if variant_id:
+            raw_email = request.query_params.get("email")
+            if not raw_email and request.user and request.user.is_authenticated:
+                raw_email = request.user.email
+            if not raw_email:
+                return Response({"subscribed": False, "subscription": None})
+            cleaned = str(raw_email).strip().lower()
+            sub = (
+                BackInStockSubscription.objects.select_related("product", "variant__color", "variant__size")
+                .filter(variant_id=variant_id, email=cleaned, status=BackInStockSubscription.STATUS_ACTIVE)
+                .first()
+            )
+            return Response(
+                {
+                    "subscribed": bool(sub),
+                    "subscription": BackInStockSubscriptionSerializer(sub).data if sub else None,
+                }
+            )
+
+        if not request.user or not request.user.is_authenticated:
+            raise AuthenticationFailed("Authentication credentials were not provided.")
+        qs = (
+            BackInStockSubscription.objects.select_related("product", "variant__color", "variant__size")
+            .filter(Q(user=request.user) | Q(email=request.user.email.lower()))
+            .exclude(status=BackInStockSubscription.STATUS_CANCELLED)
+            .order_by("-created_at")
+        )
+        return Response(BackInStockSubscriptionSerializer(qs, many=True).data)
+
+    # POST: create subscription
+    raw_vid = request.data.get("variant_id")
+    if not raw_vid:
+        raise ValidationError({"variant_id": ["Please select a variant."]})
+    variant = ProductVariant.objects.select_related("product", "color", "size").filter(pk=raw_vid).first()
+    if not variant:
+        raise NotFound("Selected variant was not found.")
+    if variant.stock > 0:
+        raise ValidationError({"variant_id": ["This variant is currently in stock and available to order."]})
+
+    if request.user and request.user.is_authenticated and not request.data.get("email"):
+        email = _normalize_and_validate_email(request.user.email)
+    else:
+        email = _normalize_and_validate_email(request.data.get("email", ""))
+
+    if BackInStockSubscription.objects.filter(
+        variant=variant,
+        email=email,
+        status=BackInStockSubscription.STATUS_ACTIVE,
+    ).exists():
+        raise ValidationError(
+            {"detail": "You are already subscribed to back-in-stock notifications for this variant."}
+        )
+
+    user_obj = request.user if request.user and request.user.is_authenticated else None
+    try:
+        sub = BackInStockSubscription.objects.create(
+            user=user_obj,
+            email=email,
+            product=variant.product,
+            variant=variant,
+            status=BackInStockSubscription.STATUS_ACTIVE,
+        )
+    except IntegrityError:
+        raise ValidationError(
+            {"detail": "You are already subscribed to back-in-stock notifications for this variant."}
+        )
+
+    return Response(BackInStockSubscriptionSerializer(sub).data, status=status.HTTP_201_CREATED)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def back_in_stock_cancel(request):
+    """Cancel an active back-in-stock subscription by subscription_id or (variant_id + email)."""
+    sub_id = request.data.get("subscription_id")
+    variant_id = request.data.get("variant_id")
+    raw_email = request.data.get("email")
+
+    if not raw_email and request.user and request.user.is_authenticated:
+        raw_email = request.user.email
+
+    if sub_id:
+        sub = BackInStockSubscription.objects.filter(
+            pk=sub_id, status=BackInStockSubscription.STATUS_ACTIVE
+        ).first()
+        if not sub:
+            raise NotFound("Active subscription not found.")
+        if request.user and request.user.is_authenticated:
+            is_owner = sub.user_id == request.user.id or sub.email == request.user.email.lower() or request.user.is_staff
+            if not is_owner:
+                raise PermissionDenied("You cannot cancel another customer's subscription.")
+        else:
+            cleaned = _normalize_and_validate_email(raw_email or "")
+            if sub.email != cleaned:
+                raise PermissionDenied("Email does not match subscription.")
+    elif variant_id:
+        cleaned = _normalize_and_validate_email(raw_email or "")
+        sub = BackInStockSubscription.objects.filter(
+            variant_id=variant_id, email=cleaned, status=BackInStockSubscription.STATUS_ACTIVE
+        ).first()
+        if not sub:
+            raise NotFound("No active subscription found for this variant and email.")
+    else:
+        raise ValidationError({"detail": ["Provide subscription_id or variant_id."]})
+
+    sub.status = BackInStockSubscription.STATUS_CANCELLED
+    sub.save(update_fields=["status", "updated_at"])
+    return Response({"ok": True, "cancelled": True, "id": sub.id})
+
+
+@api_view(["DELETE"])
+def back_in_stock_detail(request, pk):
+    """Cancel an active subscription by ID (authenticated owner or staff)."""
+    if not request.user or not request.user.is_authenticated:
+        raise AuthenticationFailed("Authentication credentials were not provided.")
+    sub = BackInStockSubscription.objects.filter(pk=pk).first()
+    if not sub:
+        raise NotFound("Subscription not found.")
+    if not (sub.user_id == request.user.id or sub.email == request.user.email.lower() or request.user.is_staff):
+        raise PermissionDenied("Not permitted.")
+    if sub.status == BackInStockSubscription.STATUS_ACTIVE:
+        sub.status = BackInStockSubscription.STATUS_CANCELLED
+        sub.save(update_fields=["status", "updated_at"])
+    return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@api_view(["GET"])
+def admin_back_in_stock_list(request):
+    """GET /api/admin/back-in-stock/ -> summary counts and subscription log for staff."""
+    _require_staff(request)
+    qs = BackInStockSubscription.objects.select_related("product", "variant__color", "variant__size").all()
+
+    status_filter = request.query_params.get("status")
+    variant_id = request.query_params.get("variant_id")
+    if status_filter and status_filter != "all":
+        qs = qs.filter(status=status_filter)
+    if variant_id:
+        qs = qs.filter(variant_id=variant_id)
+
+    agg = BackInStockSubscription.objects.aggregate(
+        active=Count("id", filter=Q(status=BackInStockSubscription.STATUS_ACTIVE)),
+        notified=Count("id", filter=Q(status=BackInStockSubscription.STATUS_NOTIFIED)),
+        cancelled=Count("id", filter=Q(status=BackInStockSubscription.STATUS_CANCELLED)),
+    )
+    return Response(
+        {
+            "counts": {
+                "active": agg["active"],
+                "notified": agg["notified"],
+                "cancelled": agg["cancelled"],
+            },
+            "subscriptions": BackInStockSubscriptionSerializer(qs[:100], many=True).data,
+        }
+    )
 
 
 # --- Admin: collections / reviews / settings ---------------------------------------

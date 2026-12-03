@@ -59,6 +59,17 @@ export interface DBCartItem {
   quantity: number;
 }
 
+export interface DBBackInStockSubscription {
+  id: number;
+  user_id: number | null;
+  email: string;
+  product_id: number;
+  variant_id: number;
+  status: "active" | "notified" | "cancelled";
+  created_at: string;
+  notified_at: string | null;
+}
+
 let variantSeq = 1;
 let imageSeq = 1;
 
@@ -773,6 +784,7 @@ export function seedDB(): {
   orders: DBOrder[];
   coupons: Coupon[];
   reviews: Review[];
+  backInStock: DBBackInStockSubscription[];
   newsletter: string[];
   settings: StoreSettings;
   refreshTokens: { token: string; user_id: number }[];
@@ -1270,6 +1282,7 @@ export function seedDB(): {
     orders,
     coupons,
     reviews,
+    backInStock: [] as DBBackInStockSubscription[],
     newsletter: ["early@list.test", "field@notes.test"],
     settings: {
       store_name: "Studio",
@@ -1280,7 +1293,7 @@ export function seedDB(): {
       low_stock_threshold: 5,
     },
     refreshTokens: [],
-    seq: { order: 100, cartItem: 100, address: 100, wish: 100, coupon: 100, review: 100, product: 100, variant: 500, image: 500, user: 100 },
+    seq: { order: 100, cartItem: 100, address: 100, wish: 100, coupon: 100, review: 100, product: 100, variant: 500, image: 500, user: 100, backInStock: 100 },
   };
 }
 

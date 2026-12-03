@@ -1,5 +1,16 @@
 import { apiClient } from "./client";
-import type { Category, Collection, Color, Paginated, ProductDetail, ProductQuery, ProductSummary, Review, Size } from "@/types/api";
+import type {
+  BackInStockSubscription,
+  Category,
+  Collection,
+  Color,
+  Paginated,
+  ProductDetail,
+  ProductQuery,
+  ProductSummary,
+  Review,
+  Size,
+} from "@/types/api";
 
 function serializeQuery(q: ProductQuery): Record<string, string | number | boolean> {
   const out: Record<string, string | number | boolean> = {};
@@ -56,5 +67,37 @@ export async function getCollection(slug: string): Promise<Collection & { produc
 
 export async function submitReview(slug: string, payload: { rating: number; comment: string }): Promise<Review> {
   const { data } = await apiClient.post<Review>(`/products/${slug}/reviews/`, payload);
+  return data;
+}
+
+export async function checkBackInStockSubscription(
+  variant_id: number,
+  email?: string
+): Promise<{ subscribed: boolean; subscription: BackInStockSubscription | null }> {
+  const params: Record<string, string | number> = { variant_id };
+  if (email) params.email = email;
+  const { data } = await apiClient.get<{ subscribed: boolean; subscription: BackInStockSubscription | null }>(
+    "/back-in-stock/",
+    { params }
+  );
+  return data;
+}
+
+export async function subscribeBackInStock(
+  variant_id: number,
+  email?: string
+): Promise<BackInStockSubscription> {
+  const payload: { variant_id: number; email?: string } = { variant_id };
+  if (email !== undefined && email !== "") payload.email = email;
+  const { data } = await apiClient.post<BackInStockSubscription>("/back-in-stock/", payload);
+  return data;
+}
+
+export async function cancelBackInStockSubscription(payload: {
+  subscription_id?: number;
+  variant_id?: number;
+  email?: string;
+}): Promise<{ ok: boolean; cancelled: boolean }> {
+  const { data } = await apiClient.post<{ ok: boolean; cancelled: boolean }>("/back-in-stock/cancel/", payload);
   return data;
 }

@@ -733,6 +733,91 @@ Studio Atelier Manila
     )
 
 
+def build_back_in_stock_email(subscription, safe_image_url: Optional[str] = None) -> EmailMessage:
+    """Builds back-in-stock availability notification email for a specific product variant."""
+    product = subscription.product
+    variant = subscription.variant
+    color_name = variant.color.name
+    size_name = variant.size.name
+    product_url = f"{getattr(settings, 'FRONTEND_URL', 'http://localhost:5173').rstrip('/')}/products/{product.slug}?color={variant.color_id}"
+    subject = f"Back in Stock: {product.name} ({color_name} / {size_name}) — Studio Atelier"
+    price_str = _format_money(variant.effective_price())
+
+    img_block = ""
+    if safe_image_url and (safe_image_url.startswith("https://") or safe_image_url.startswith("http://")):
+        img_block = f"""
+        <div style="margin:20px 0;text-align:center;background-color:#fafaf9;border:1px solid #f0eeeb;padding:12px;">
+          <img src="{safe_image_url}" alt="{product.name}" style="max-width:240px;max-height:300px;width:auto;height:auto;display:inline-block;object-fit:cover;" />
+        </div>
+        """
+
+    content = f"""
+    <div class="badge" style="background-color:#f0fdf4;border-color:#bbf7d0;color:#166534;">Back in Stock</div>
+    <h1>{product.name} Is Available Again</h1>
+    <p>You requested to be notified when your selected piece returned to our Manila atelier. Limited quantities are now available for immediate purchase.</p>
+
+    {img_block}
+
+    <div style="background-color:#fafaf9;border:1px solid #f0eeeb;padding:18px;margin:20px 0;">
+      <table style="width:100%;font-size:12px;color:#292524;">
+        <tr>
+          <td style="color:#78716c;padding:4px 0;">Piece:</td>
+          <td style="text-align:right;font-weight:600;">{product.name}</td>
+        </tr>
+        <tr>
+          <td style="color:#78716c;padding:4px 0;">Colour / Size:</td>
+          <td style="text-align:right;">{color_name} / {size_name}</td>
+        </tr>
+        <tr>
+          <td style="color:#78716c;padding:4px 0;">SKU:</td>
+          <td style="text-align:right;font-family:monospace;">{variant.sku}</td>
+        </tr>
+        <tr>
+          <td style="color:#78716c;padding:4px 0;">Price:</td>
+          <td style="text-align:right;font-family:monospace;font-weight:600;">{price_str}</td>
+        </tr>
+      </table>
+    </div>
+
+    <p style="font-size:12px;color:#78716c;">Atelier restocks are produced in small runs and allocated on a first-come basis.</p>
+
+    <div style="margin-top:20px;">
+      <a href="{product_url}" class="cta-button" style="display:inline-block;padding:12px 24px;background-color:#111111;color:#ffffff;text-decoration:none;font-size:11px;font-weight:500;text-transform:uppercase;letter-spacing:0.15em;border-radius:1px;">
+        Shop Now &rarr;
+      </a>
+    </div>
+    """
+
+    plain_text = f"""STUDIO ATELIER — BACK IN STOCK NOTIFICATION
+
+Good news: {product.name} is back in stock!
+
+VARIANT DETAILS:
+- Product: {product.name}
+- Colour / Size: {color_name} / {size_name}
+- SKU: {variant.sku}
+- Price: {price_str}
+
+Shop now while quantities last: {product_url}
+
+Inquiries: concierge@studio-atelier.ph
+Studio Atelier Manila
+"""
+
+    return EmailMessage(
+        to_email=subscription.email,
+        subject=subject,
+        html_body=_wrap_html(content, preheader=f"{product.name} ({color_name} / {size_name}) is back in stock"),
+        text_body=plain_text,
+        metadata={
+            "type": "back_in_stock",
+            "product_id": product.id,
+            "variant_id": variant.id,
+            "sku": variant.sku,
+        },
+    )
+
+
 def build_contact_acknowledgement_email(name: str, email: str, subject_text: str, message: str) -> EmailMessage:
     """Builds customer confirmation for concierge contact submissions."""
     subject = f"We have received your message — Studio Atelier Concierge"

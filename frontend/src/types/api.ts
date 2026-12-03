@@ -528,3 +528,32 @@ export interface AdminOutfitInput {
   bundle_min_items?: number;
   items?: AdminOutfitItemInput[];
 }
+
+// --- Back-in-Stock Notifications -------------------------------------------
+
+export type BackInStockStatus = "active" | "notified" | "cancelled";
+
+export interface BackInStockSubscription {
+  id: number;
+  email: string;
+  product_id: number;
+  product_name: string;
+  product_slug: string;
+  variant_id: number;
+  sku: string;
+  color_name: string;
+  size_name: string;
+  variant_stock: number;
+  status: BackInStockStatus;
+  created_at: string;
+  notified_at: string | null;
+}
+
+export interface AdminBackInStockResponse {
+  counts: {
+    active: number;
+    notified: number;
+    cancelled: number;
+  };
+  subscriptions: BackInStockSubscription[];
+}
