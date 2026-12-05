@@ -7,6 +7,7 @@ import type {
   Paginated,
   ProductDetail,
   ProductQuery,
+  ProductReviewsResponse,
   ProductSummary,
   Review,
   Size,
@@ -65,9 +66,32 @@ export async function getCollection(slug: string): Promise<Collection & { produc
   return data;
 }
 
+export async function getProductReviews(
+  slug: string,
+  page = 1,
+  pageSize = 5
+): Promise<ProductReviewsResponse> {
+  const { data } = await apiClient.get<ProductReviewsResponse>(`/products/${slug}/reviews/`, {
+    params: { page, page_size: pageSize },
+  });
+  return data;
+}
+
 export async function submitReview(slug: string, payload: { rating: number; comment: string }): Promise<Review> {
   const { data } = await apiClient.post<Review>(`/products/${slug}/reviews/`, payload);
   return data;
+}
+
+export async function updateMyReview(
+  reviewId: number,
+  payload: { rating?: number; comment?: string }
+): Promise<Review> {
+  const { data } = await apiClient.patch<Review>(`/reviews/${reviewId}/`, payload);
+  return data;
+}
+
+export async function deleteMyReview(reviewId: number): Promise<void> {
+  await apiClient.delete(`/reviews/${reviewId}/`);
 }
 
 export async function checkBackInStockSubscription(

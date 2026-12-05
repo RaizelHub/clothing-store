@@ -105,7 +105,9 @@ export interface ProductDetail extends ProductSummary {
   collection_ids: number[];
   average_rating: number | null;
   review_count: number;
+  rating_distribution?: RatingDistribution;
   reviews: Review[];
+  my_review?: Review | null;
 }
 
 export interface ProductQuery {
@@ -336,17 +338,36 @@ export interface CouponValidation {
 
 // --- Reviews ---------------------------------------------------------------
 
-export type ReviewStatus = "pending" | "approved" | "hidden";
+export type ReviewStatus = "pending" | "approved" | "hidden" | "rejected";
+
+export type RatingDistribution = Record<"5" | "4" | "3" | "2" | "1", number>;
 
 export interface Review {
   id: number;
   product: number;
   product_name: string;
+  product_slug?: string;
   user_name: string;
   rating: number;
   comment: string;
   status: ReviewStatus;
+  verified_purchase: boolean;
+  moderation_note?: string;
+  is_owner?: boolean;
   created_at: string;
+  updated_at?: string;
+}
+
+export interface ProductReviewsResponse {
+  count: number;
+  page: number;
+  page_size: number;
+  num_pages: number;
+  average_rating: number | null;
+  review_count: number;
+  rating_distribution: RatingDistribution;
+  my_review: Review | null;
+  results: Review[];
 }
 
 // --- Admin ----------------------------------------------------------------

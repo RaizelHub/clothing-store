@@ -330,14 +330,25 @@ export async function deleteAdminCoupon(id: number): Promise<void> {
 
 // --- Reviews ---------------------------------------------------------------
 
-export async function listAdminReviews(status?: ReviewStatus | "all"): Promise<Review[]> {
-  const params = status && status !== "all" ? { status } : {};
+export async function listAdminReviews(
+  status?: ReviewStatus | "all",
+  verifiedOnly = false
+): Promise<Review[]> {
+  const params: Record<string, string> = {};
+  if (status && status !== "all") params.status = status;
+  if (verifiedOnly) params.verified = "true";
   const { data } = await apiClient.get<Review[]>("/admin/reviews/", { params });
   return data;
 }
 
-export async function setReviewStatus(id: number, status: ReviewStatus): Promise<Review> {
-  const { data } = await apiClient.patch<Review>(`/admin/reviews/${id}/`, { status });
+export async function setReviewStatus(
+  id: number,
+  status: ReviewStatus,
+  moderation_note?: string
+): Promise<Review> {
+  const payload: { status: ReviewStatus; moderation_note?: string } = { status };
+  if (moderation_note !== undefined) payload.moderation_note = moderation_note;
+  const { data } = await apiClient.patch<Review>(`/admin/reviews/${id}/`, payload);
   return data;
 }
 

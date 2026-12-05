@@ -10,7 +10,7 @@
 import type { AxiosResponse } from "axios";
 import { AxiosError } from "axios";
 import type { InternalAxiosRequestConfig } from "axios";
-import type { DBState, DBProduct, DBVariant, DBUser, DBCartItem, DBOrder, DBOutfit, DBOutfitItem, DBBackInStockSubscription } from "./db";
+import type { DBState, DBProduct, DBVariant, DBUser, DBCartItem, DBOrder, DBOutfit, DBOutfitItem, DBBackInStockSubscription, DBReview } from "./db";
 
 import { getDB, saveDB } from "./db";
 import { nextId } from "./seed";
@@ -33,6 +33,7 @@ import type {
   Paginated,
   ProductDetail,
   ProductSummary,
+  RatingDistribution,
   Review,
   ReviewStatus,
   ShippingQuote,
@@ -185,8 +186,61 @@ function variantSummary(db: DBState, p: DBProduct, v: DBVariant) {
   };
 }
 
-function productDetail(db: DBState, p: DBProduct): ProductDetail {
-  const approved = db.reviews.filter((r) => r.product === p.id && r.status === "approved");
+function hasVerifiedPurchase(db: DBState, userId: number | null | undefined, p: DBProduct): boolean {
+  if (!userId) return false;
+  const validStatuses = new Set(["paid", "processing", "shipped", "delivered"]);
+  const invalidPay = new Set(["failed", "cancelled", "refunded", "expired"]);
+  return db.orders.some(
+    (o) =>
+      o.user_id === userId &&
+      validStatuses.has(o.status) &&
+      !invalidPay.has((o.payment_status ?? "").toLowerCase()) &&
+      o.items.some((it) => it.product_name === p.name)
+  );
+}
+
+function reviewShape(db: DBState, r: DBReview, me: DBUser | null): Review {
+  const prod = db.products.find((p) => p.id === r.product);
+  const isOwner = Boolean(me && r.user_id === me.id);
+  const canSeeNote = Boolean(me?.is_staff || isOwner);
+  return {
+    id: r.id,
+    product: r.product,
+    product_name: r.product_name,
+    product_slug: r.product_slug ?? prod?.slug,
+    user_name: r.user_name,
+    rating: r.rating,
+    comment: r.comment,
+    status: r.status,
+    verified_purchase: Boolean(r.verified_purchase),
+    moderation_note: canSeeNote ? (r.moderation_note ?? "") : "",
+    is_owner: isOwner,
+    created_at: r.created_at,
+    updated_at: r.updated_at ?? r.created_at,
+  };
+}
+
+function computeRatingSummary(db: DBState, productId: number) {
+  const approved = db.reviews.filter((r) => r.product === productId && r.status === "approved");
+  const dist: RatingDistribution = { "5": 0, "4": 0, "3": 0, "2": 0, "1": 0 };
+  for (const r of approved) {
+    const key = String(r.rating) as keyof RatingDistribution;
+    if (key in dist) dist[key] += 1;
+  }
+  const avg = approved.length
+    ? Math.round((approved.reduce((s, r) => s + r.rating, 0) / approved.length) * 10) / 10
+    : null;
+  return {
+    approved: approved.sort((a, b) => b.created_at.localeCompare(a.created_at)),
+    average_rating: avg,
+    review_count: approved.length,
+    rating_distribution: dist,
+  };
+}
+
+function productDetail(db: DBState, p: DBProduct, me: DBUser | null = null): ProductDetail {
+  const summary = computeRatingSummary(db, p.id);
+  const mine = me ? db.reviews.find((r) => r.product === p.id && r.user_id === me.id) : undefined;
   return {
     ...productSummary(db, p),
     description: p.description,
@@ -194,9 +248,11 @@ function productDetail(db: DBState, p: DBProduct): ProductDetail {
     fit: p.fit,
     variants: p.variants.map((v) => variantSummary(db, p, v)),
     collection_ids: db.collections.filter((c) => c.product_ids.includes(p.id)).map((c) => c.id),
-    average_rating: approved.length ? approved.reduce((s, r) => s + r.rating, 0) / approved.length : null,
-    review_count: approved.length,
-    reviews: approved.sort((a, b) => b.created_at.localeCompare(a.created_at)),
+    average_rating: summary.average_rating,
+    review_count: summary.review_count,
+    rating_distribution: summary.rating_distribution,
+    reviews: summary.approved.slice(0, 10).map((r) => reviewShape(db, r, me)),
+    my_review: mine ? reviewShape(db, mine, me) : null,
   };
 }
 
@@ -1175,34 +1231,118 @@ const routes: MockRoute[] = [
   {
     method: "get",
     pattern: /^\/products\/([a-z0-9-]+)\/?$/,
-    handler: ({ db }, m) => {
+    handler: ({ db, me }, m) => {
       const p = productBySlug(db, m[1]);
       if (!p) fail(404, { detail: "Not found." });
-      return ok(200, productDetail(db, p));
+      return ok(200, productDetail(db, p, me));
+    },
+  },
+  {
+    method: "get",
+    pattern: /^\/products\/([a-z0-9-]+)\/reviews\/?$/,
+    handler: ({ db, me, query }, m) => {
+      const p = productBySlug(db, m[1]);
+      if (!p) fail(404, { detail: "Not found." });
+      const page = Math.max(1, Number(query.get("page") || 1));
+      const pageSize = Math.min(50, Math.max(1, Number(query.get("page_size") || 5)));
+      const summary = computeRatingSummary(db, p.id);
+      const numPages = Math.max(1, Math.ceil(summary.review_count / pageSize));
+      const offset = (page - 1) * pageSize;
+      const mine = me ? db.reviews.find((r) => r.product === p.id && r.user_id === me.id) : undefined;
+      return ok(200, {
+        count: summary.review_count,
+        page,
+        page_size: pageSize,
+        num_pages: numPages,
+        average_rating: summary.average_rating,
+        review_count: summary.review_count,
+        rating_distribution: summary.rating_distribution,
+        my_review: mine ? reviewShape(db, mine, me) : null,
+        results: summary.approved.slice(offset, offset + pageSize).map((r) => reviewShape(db, r, me)),
+      });
     },
   },
   {
     method: "post",
     pattern: /^\/products\/([a-z0-9-]+)\/reviews\/?$/,
     handler: ({ db, me, body }, m) => {
+      if (!me) fail(401, { detail: "Authentication credentials were not provided." });
       const p = productBySlug(db, m[1]);
       if (!p) fail(404, { detail: "Not found." });
+      if (db.reviews.some((r) => r.product === p.id && r.user_id === me.id)) {
+        fail(400, { detail: "You have already reviewed this product. You may edit your existing review instead." });
+      }
       const rating = Number(body.rating);
-      if (!rating || rating < 1 || rating > 5) fail(400, errField("rating", "Rating must be 1–5."));
-      if (!String(body.comment ?? "").trim()) fail(400, errField("comment", "Comment is required."));
-      const review: Review = {
+      if (!Number.isInteger(rating) || rating < 1 || rating > 5) fail(400, errField("rating", "Rating must be an integer between 1 and 5."));
+      const comment = String(body.comment ?? "").trim();
+      if (!comment || comment.length < 3) fail(400, errField("comment", "Review comment must be at least 3 characters."));
+      if (comment.length > 1000) fail(400, errField("comment", "Review comment cannot exceed 1000 characters."));
+
+      const displayName = me.first_name && me.last_name
+        ? `${me.first_name} ${me.last_name[0].toUpperCase()}.`
+        : me.first_name || me.email.split("@")[0];
+
+      const review: DBReview = {
         id: nextId(db.seq, "review"),
         product: p.id,
         product_name: p.name,
-        user_name: me ? `${me.first_name} ${me.last_name}`.trim() || me.email : "Guest",
+        product_slug: p.slug,
+        user_id: me.id,
+        user_name: displayName,
         rating,
-        comment: String(body.comment),
+        comment,
         status: "pending",
+        verified_purchase: hasVerifiedPurchase(db, me.id, p),
+        moderation_note: "",
         created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
       };
       db.reviews.push(review);
       saveDB();
-      return ok(201, review);
+      return ok(201, reviewShape(db, review, me));
+    },
+  },
+  {
+    method: "patch",
+    pattern: /^\/reviews\/(\d+)\/?$/,
+    handler: ({ db, me, body }, m) => {
+      if (!me) fail(401, { detail: "Authentication credentials were not provided." });
+      const r = db.reviews.find((item) => item.id === Number(m[1]));
+      if (!r) fail(404, { detail: "Review not found." });
+      if (r.user_id !== me.id) fail(403, { detail: "You can only modify your own reviews." });
+      if ("rating" in body) {
+        const rating = Number(body.rating);
+        if (!Number.isInteger(rating) || rating < 1 || rating > 5) fail(400, errField("rating", "Rating must be an integer between 1 and 5."));
+        r.rating = rating;
+      }
+      if ("comment" in body) {
+        const comment = String(body.comment ?? "").trim();
+        if (!comment || comment.length < 3) fail(400, errField("comment", "Review comment must be at least 3 characters."));
+        if (comment.length > 1000) fail(400, errField("comment", "Review comment cannot exceed 1000 characters."));
+        r.comment = comment;
+      }
+      const p = db.products.find((prod) => prod.id === r.product);
+      if (p && !r.verified_purchase) {
+        r.verified_purchase = hasVerifiedPurchase(db, me.id, p);
+      }
+      r.status = "pending";
+      r.moderation_note = "";
+      r.updated_at = new Date().toISOString();
+      saveDB();
+      return ok(200, reviewShape(db, r, me));
+    },
+  },
+  {
+    method: "delete",
+    pattern: /^\/reviews\/(\d+)\/?$/,
+    handler: ({ db, me }, m) => {
+      if (!me) fail(401, { detail: "Authentication credentials were not provided." });
+      const r = db.reviews.find((item) => item.id === Number(m[1]));
+      if (!r) fail(404, { detail: "Review not found." });
+      if (r.user_id !== me.id) fail(403, { detail: "You can only modify your own reviews." });
+      db.reviews = db.reviews.filter((item) => item.id !== r.id);
+      saveDB();
+      return ok(204, null);
     },
   },
 
@@ -2311,9 +2451,12 @@ const routes: MockRoute[] = [
     handler: ({ db, me, query }) => {
       if (!me?.is_staff) fail(403, { detail: "Staff only." });
       const status = query.get("status");
+      const verified = query.get("verified");
       let list = db.reviews;
-      if (status) list = list.filter((r) => r.status === (status as ReviewStatus));
-      return ok(200, [...list].sort((a, b) => b.created_at.localeCompare(a.created_at)));
+      if (status && status !== "all") list = list.filter((r) => r.status === (status as ReviewStatus));
+      if (verified === "true") list = list.filter((r) => Boolean(r.verified_purchase));
+      else if (verified === "false") list = list.filter((r) => !r.verified_purchase);
+      return ok(200, [...list].sort((a, b) => b.created_at.localeCompare(a.created_at)).map((r) => reviewShape(db, r, me)));
     },
   },
   {
@@ -2323,9 +2466,17 @@ const routes: MockRoute[] = [
       if (!me?.is_staff) fail(403, { detail: "Staff only." });
       const r = db.reviews.find((r) => r.id === Number(m[1]));
       if (!r) fail(404, { detail: "Not found." });
-      r.status = String(body.status) as ReviewStatus;
+      const st = String(body.status);
+      if (!["pending", "approved", "hidden", "rejected"].includes(st)) {
+        fail(400, errField("status", "Invalid status."));
+      }
+      r.status = st as ReviewStatus;
+      if ("moderation_note" in body) {
+        r.moderation_note = String(body.moderation_note ?? "").trim().slice(0, 300);
+      }
+      r.updated_at = new Date().toISOString();
       saveDB();
-      return ok(200, r);
+      return ok(200, reviewShape(db, r, me));
     },
   },
   {

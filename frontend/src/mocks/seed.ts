@@ -70,6 +70,10 @@ export interface DBBackInStockSubscription {
   notified_at: string | null;
 }
 
+export interface DBReview extends Review {
+  user_id?: number | null;
+}
+
 let variantSeq = 1;
 let imageSeq = 1;
 
@@ -384,17 +388,17 @@ function buildProducts(): DBProduct[] {
       colorMap?: Record<string, { sizes: [string, number][]; override?: number | null }>;
     } = {}
   ) =>
-    ({
-      slug,
-      tagline: "",
-      description: "",
-      care: "",
-      fit: "",
-      is_new: false,
-      ...overrides,
-    } as Omit<DBProduct, "variants" | "colors" | "images"> & {
-      colorMap: Record<string, { sizes: [string, number][]; override?: number | null }>;
-    });
+  ({
+    slug,
+    tagline: "",
+    description: "",
+    care: "",
+    fit: "",
+    is_new: false,
+    ...overrides,
+  } as Omit<DBProduct, "variants" | "colors" | "images"> & {
+    colorMap: Record<string, { sizes: [string, number][]; override?: number | null }>;
+  });
 
   const list: DBProduct[] = [];
 
@@ -783,7 +787,7 @@ export function seedDB(): {
   wishes: Record<string, number[]>;
   orders: DBOrder[];
   coupons: Coupon[];
-  reviews: Review[];
+  reviews: DBReview[];
   backInStock: DBBackInStockSubscription[];
   newsletter: string[];
   settings: StoreSettings;
@@ -1023,65 +1027,83 @@ export function seedDB(): {
     },
   ];
 
-  const reviews: Review[] = [
+  const reviews: DBReview[] = [
     {
       id: 1,
       product: 1,
       product_name: "Essential Oversized Tee",
+      product_slug: "essential-oversized-tee",
+      user_id: 2,
       user_name: "Elena M.",
       rating: 5,
       comment: "Perfect weight. Washed it six times and it hasn't changed shape once.",
       status: "approved",
+      verified_purchase: true,
       created_at: iso(20),
     },
     {
       id: 2,
       product: 5,
       product_name: "Wool Blend Overcoat",
+      product_slug: "wool-blend-overcoat",
+      user_id: 3,
       user_name: "Jonas F.",
       rating: 5,
       comment: "Feels like twice the price. The drape is unreal in person.",
       status: "approved",
+      verified_purchase: true,
       created_at: iso(16),
     },
     {
       id: 3,
       product: 8,
       product_name: "Silk Slip Dress",
-      user_name: "Sasha K.",
+      product_slug: "silk-slip-dress",
+      user_id: 2,
+      user_name: "Elena M.",
       rating: 4,
       comment: "Beautiful colour and weight. Runs slightly large at the bust.",
       status: "approved",
+      verified_purchase: true,
       created_at: iso(11),
     },
     {
       id: 4,
       product: 10,
       product_name: "Cable Knit Cardigan",
+      product_slug: "cable-knit-cardigan",
+      user_id: 4,
       user_name: "Maya R.",
       rating: 5,
       comment: "Warm in a way wool should be. The stone colour is impossible to photograph, better in person.",
       status: "approved",
+      verified_purchase: false,
       created_at: iso(5),
     },
     {
       id: 5,
       product: 9,
       product_name: "High-Rise Cropped Jean",
+      product_slug: "high-rise-cropped-jean",
+      user_id: null,
       user_name: "First Time Buyer",
       rating: 3,
       comment: "Stiff as promised - sizing runs small, size up a full size.",
       status: "pending",
+      verified_purchase: false,
       created_at: iso(1),
     },
     {
       id: 6,
       product: 2,
       product_name: "Relaxed Linen Shirt",
-      user_name: "Anonymous",
+      product_slug: "relaxed-linen-shirt",
+      user_id: null,
+      user_name: "Client Review",
       rating: 2,
       comment: "Collar is floppier than the photos suggest.",
       status: "pending",
+      verified_purchase: false,
       created_at: iso(0.5),
     },
   ];

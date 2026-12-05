@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Ruler, Heart, Truck, RefreshCw } from "lucide-react";
-import { getProduct, getProducts, submitReview } from "@/api/products";
+import { getProduct, getProducts } from "@/api/products";
 import { ProductGallery } from "@/components/product/ProductGallery";
 import { VariantPicker } from "@/components/product/VariantPicker";
 import { BackInStockBox } from "@/components/product/BackInStockBox";
+import { ProductReviews } from "@/components/product/ProductReviews";
 import { SizeGuide } from "@/components/product/SizeGuide";
 import { Button } from "@/components/ui/Button";
 import { QuantityStepper, Notice, Stars, Skeleton } from "@/components/ui/misc";
@@ -15,10 +16,6 @@ import { useUIStore } from "@/store/useUIStore";
 import { useAddToCart } from "@/hooks/useCart";
 import { useWishlist, useWishlistActions } from "@/hooks/useWishlist";
 import { trackRecentlyViewed } from "@/hooks/useRecentlyViewed";
-import { useSession } from "@/hooks/auth";
-import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import { reviewSchema, type ReviewInput } from "@/lib/validation";
 import { getApiErrorMessage } from "@/lib/errors";
 import { formatMoney } from "@/lib/format";
 import { getProductDetailImages } from "@/lib/images";
@@ -317,7 +314,7 @@ export function ProductDetailPage() {
             </div>
 
             {/* Reviews Section */}
-            <ReviewsSection productSlug={product.slug} />
+            <ProductReviews product={product} />
           </div>
         </div>
       )}
@@ -426,98 +423,6 @@ function Accordion({ items }: { items: { title: string; body: string }[] }) {
           )}
         </div>
       ))}
-    </div>
-  );
-}
-
-function ReviewsSection({ productSlug }: { productSlug: string }) {
-  const queryClient = useQueryClient();
-  const { data: product } = useQuery({ queryKey: ["products", productSlug], queryFn: () => getProduct(productSlug) });
-  const { data: me } = useSession();
-  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
-  const {
-    register,
-    handleSubmit,
-    reset,
-    watch,
-    formState: { errors, isSubmitting },
-  } = useForm<ReviewInput>({ resolver: zodResolver(reviewSchema), defaultValues: { rating: 5, comment: "" } });
-  const rating = watch("rating");
-
-  const submit = useMutation({
-    mutationFn: (values: ReviewInput) => submitReview(productSlug, values),
-    onSuccess: () => {
-      setMessage({ ok: true, text: "Thank you — your review has been submitted for moderation." });
-      reset();
-      queryClient.invalidateQueries({ queryKey: ["products", productSlug] });
-    },
-    onError: (e) => setMessage({ ok: false, text: getApiErrorMessage(e) }),
-  });
-
-  return (
-    <div className="mt-12 border-t border-stone-200 pt-8">
-      <h2 className="text-xs uppercase tracking-widest font-medium text-ink">Client Reviews</h2>
-      {product && product.reviews.length > 0 ? (
-        <ul className="mt-6 space-y-6">
-          {product.reviews.map((r) => (
-            <li key={r.id} className="border-b border-stone-100 pb-5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-ink">{r.user_name}</span>
-                <span className="text-[10.5px] font-mono text-stone-400">
-                  {new Date(r.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
-                </span>
-              </div>
-              <div className="mt-1">
-                <Stars value={r.rating} size={11} />
-              </div>
-              <p className="mt-2 text-xs leading-relaxed text-stone-600">{r.comment}</p>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <div className="mt-4 border border-dashed border-stone-200 p-6 text-center">
-          <p className="text-xs font-medium text-stone-600">No client reviews yet</p>
-          <p className="mt-1 text-[11px] text-stone-400">
-            Be the first to share your experience on drape, cut, and material.
-          </p>
-        </div>
-      )}
-
-      <form className="mt-8 border border-stone-200 bg-paper p-5" onSubmit={handleSubmit((v) => submit.mutate(v))}>
-        <h3 className="text-xs uppercase tracking-widest font-medium text-ink">Write a Review</h3>
-        <p className="mt-1 text-[11px] text-stone-400">
-          {me ? `Reviewing as ${me.email}` : "Share your feedback on fabric, cut, and fit."}
-        </p>
-        <div className="mt-3 flex items-center gap-1" role="radiogroup" aria-label="Rating">
-          {[1, 2, 3, 4, 5].map((i) => (
-            <button
-              key={i}
-              type="button"
-              role="radio"
-              aria-checked={Number(rating) === i}
-              aria-label={`${i} star${i === 1 ? "" : "s"}`}
-              onClick={() => reset({ rating: i, comment: watch("comment") })}
-              className={cn("text-xl transition-colors duration-200", i <= (Number(rating) || 0) ? "text-ink" : "text-stone-300 hover:text-stone-400")}
-            >
-              ★
-            </button>
-          ))}
-          {errors.rating && <span className="ml-3 text-xs text-accent">{errors.rating.message}</span>}
-        </div>
-        <textarea
-          rows={3}
-          placeholder="What are your impressions of the drape, material, and sizing?"
-          {...register("comment")}
-          className="mt-3 w-full border border-stone-300 bg-transparent p-3 text-xs placeholder:text-stone-400 focus:border-ink focus:outline-none"
-        />
-        {errors.comment && <p className="mt-1 text-[10.5px] text-accent">{errors.comment.message}</p>}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-          <Button type="submit" size="sm" loading={isSubmitting || submit.isPending}>
-            Submit Review
-          </Button>
-          {message && <Notice tone={message.ok ? "success" : "error"}>{message.text}</Notice>}
-        </div>
-      </form>
     </div>
   );
 }

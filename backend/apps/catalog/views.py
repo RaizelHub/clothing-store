@@ -43,6 +43,13 @@ from .models import (
     StoreSettings,
 )
 from .restock_notifications import notify_variant_back_in_stock
+from .reviews_service import (
+    MAX_REVIEW_COMMENT_LENGTH,
+    MIN_REVIEW_COMMENT_LENGTH,
+    compute_product_rating_summary,
+    find_verifying_order,
+    format_reviewer_display_name,
+)
 from .serializers import (
     AddOutfitToCartInputSerializer,
     AdminOutfitInputSerializer,
@@ -228,13 +235,44 @@ def product_list(request):
     return Response({"count": qs.distinct().count(), "next": paginator.get_next_link(), "previous": paginator.get_previous_link(), "results": data})
 
 
+def _validate_review_input(data: dict, partial: bool = False) -> dict:
+    """Validate and normalize review rating (1-5) and comment content."""
+    cleaned: dict = {}
+    if not partial or "rating" in data:
+        raw_rating = data.get("rating")
+        try:
+            rating = int(raw_rating)
+        except (TypeError, ValueError):
+            rating = 0
+        if rating < 1 or rating > 5:
+            raise ValidationError({"rating": ["Rating must be an integer between 1 and 5."]})
+        cleaned["rating"] = rating
+
+    if not partial or "comment" in data:
+        raw_comment = data.get("comment")
+        comment = str(raw_comment if raw_comment is not None else "").strip()
+        if not comment:
+            raise ValidationError({"comment": ["Please write a brief review comment."]})
+        if len(comment) < MIN_REVIEW_COMMENT_LENGTH:
+            raise ValidationError(
+                {"comment": [f"Review comment must be at least {MIN_REVIEW_COMMENT_LENGTH} characters."]}
+            )
+        if len(comment) > MAX_REVIEW_COMMENT_LENGTH:
+            raise ValidationError(
+                {"comment": [f"Review comment cannot exceed {MAX_REVIEW_COMMENT_LENGTH} characters."]}
+            )
+        cleaned["comment"] = comment
+
+    return cleaned
+
+
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def product_detail(request, slug):
     product = product_qs().filter(slug=slug).first()
     if not product:
         raise NotFound("Not found.")
-    return Response(ProductDetailSerializer(product).data)
+    return Response(ProductDetailSerializer(product, context={"request": request}).data)
 
 
 @api_view(["GET", "POST"])
@@ -243,25 +281,125 @@ def product_reviews(request, slug):
     product = Product.objects.filter(slug=slug).first()
     if not product:
         raise NotFound("Not found.")
+
     if request.method == "GET":
-        reviews = product.reviews.filter(status=Review.STATUS_APPROVED)
-        return Response(ReviewSerializer(reviews, many=True).data)
+        qs = product.reviews.filter(status=Review.STATUS_APPROVED).select_related("product")
+        try:
+            page = max(1, int(request.query_params.get("page", 1)))
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            page_size = min(50, max(1, int(request.query_params.get("page_size", 5))))
+        except (TypeError, ValueError):
+            page_size = 5
+
+        summary = compute_product_rating_summary(product)
+        total_count = summary["review_count"]
+        num_pages = max(1, (total_count + page_size - 1) // page_size)
+        offset = (page - 1) * page_size
+        items = list(qs[offset : offset + page_size])
+
+        my_review_data = None
+        if request.user and request.user.is_authenticated:
+            mine = product.reviews.filter(user=request.user).select_related("product").first()
+            if mine:
+                my_review_data = ReviewSerializer(mine, context={"request": request}).data
+
+        return Response(
+            {
+                "count": total_count,
+                "page": page,
+                "page_size": page_size,
+                "num_pages": num_pages,
+                "average_rating": summary["average_rating"],
+                "review_count": total_count,
+                "rating_distribution": summary["rating_distribution"],
+                "my_review": my_review_data,
+                "results": ReviewSerializer(items, many=True, context={"request": request}).data,
+            }
+        )
+
     user = request.user
     if not user or not user.is_authenticated:
         raise AuthenticationFailed("Authentication credentials were not provided.")
-    rating = request.data.get("rating")
-    comment = request.data.get("comment", "")
+
+    if Review.objects.filter(product=product, user=user).exists():
+        raise ValidationError(
+            {"detail": "You have already reviewed this product. You may edit your existing review instead."}
+        )
+
+    cleaned = _validate_review_input(request.data or {}, partial=False)
+    verifying_order = find_verifying_order(user, product)
+    display_name = format_reviewer_display_name(user)
+
     try:
-        rating = int(rating)
-    except (TypeError, ValueError):
-        rating = 0
-    if rating < 1 or rating > 5:
-        raise ValidationError({"rating": ["Rating must be between 1 and 5."]})
-    name = f"{user.first_name} {user.last_name}".strip() or user.email
-    review = Review.objects.create(
-        product=product, user=user, user_name=name, rating=rating, comment=str(comment), status=Review.STATUS_PENDING
+        review = Review.objects.create(
+            product=product,
+            user=user,
+            user_name=display_name,
+            rating=cleaned["rating"],
+            comment=cleaned["comment"],
+            status=Review.STATUS_PENDING,
+            verified_purchase=bool(verifying_order),
+            verified_order=verifying_order,
+        )
+    except IntegrityError:
+        raise ValidationError(
+            {"detail": "You have already reviewed this product. You may edit your existing review instead."}
+        )
+
+    return Response(ReviewSerializer(review, context={"request": request}).data, status=status.HTTP_201_CREATED)
+
+
+@api_view(["PATCH", "DELETE"])
+def review_detail(request, pk):
+    """Allow authenticated customers to edit or delete their own review."""
+    user = request.user
+    if not user or not user.is_authenticated:
+        raise AuthenticationFailed("Authentication credentials were not provided.")
+
+    review = Review.objects.select_related("product").filter(pk=pk).first()
+    if not review:
+        raise NotFound("Review not found.")
+
+    if review.user_id != user.id:
+        raise PermissionDenied("You can only modify your own reviews.")
+
+    if request.method == "DELETE":
+        review.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    cleaned = _validate_review_input(request.data or {}, partial=True)
+    if not cleaned:
+        raise ValidationError({"detail": "Provide rating or comment to update."})
+
+    if "rating" in cleaned:
+        review.rating = cleaned["rating"]
+    if "comment" in cleaned:
+        review.comment = cleaned["comment"]
+
+    # Re-evaluate verified purchase server-side if not already verified
+    if not review.verified_purchase:
+        verifying_order = find_verifying_order(user, review.product)
+        if verifying_order:
+            review.verified_purchase = True
+            review.verified_order = verifying_order
+
+    # Edited reviews return to moderation queue; ignore any client-supplied status/verified_purchase
+    review.status = Review.STATUS_PENDING
+    review.moderation_note = ""
+    review.save(
+        update_fields=[
+            "rating",
+            "comment",
+            "verified_purchase",
+            "verified_order",
+            "status",
+            "moderation_note",
+            "updated_at",
+        ]
     )
-    return Response(ReviewSerializer(review).data, status=status.HTTP_201_CREATED)
+    return Response(ReviewSerializer(review, context={"request": request}).data)
 
 
 # --- Admin: products -----------------------------------------------------------
@@ -1103,13 +1241,18 @@ def admin_reviews_view(request):
     s = request.query_params.get("status")
     if s and s != "all":
         qs = qs.filter(status=s)
-    return Response(ReviewSerializer(qs, many=True).data)
+    verified = request.query_params.get("verified")
+    if verified == "true":
+        qs = qs.filter(verified_purchase=True)
+    elif verified == "false":
+        qs = qs.filter(verified_purchase=False)
+    return Response(ReviewSerializer(qs, many=True, context={"request": request}).data)
 
 
 @api_view(["PATCH", "DELETE"])
 def admin_review_detail(request, pk):
     _require_staff(request)
-    review = Review.objects.filter(pk=pk).first()
+    review = Review.objects.select_related("product").filter(pk=pk).first()
     if not review:
         raise NotFound("Not found.")
     if request.method == "DELETE":
@@ -1119,8 +1262,10 @@ def admin_review_detail(request, pk):
     if s not in dict(Review.STATUS_CHOICES):
         raise ValidationError({"status": ["Invalid status."]})
     review.status = s
-    review.save(update_fields=["status"])
-    return Response(ReviewSerializer(review).data)
+    if "moderation_note" in request.data:
+        review.moderation_note = str(request.data.get("moderation_note") or "").strip()[:300]
+    review.save(update_fields=["status", "moderation_note", "updated_at"])
+    return Response(ReviewSerializer(review, context={"request": request}).data)
 
 
 @api_view(["GET", "PATCH"])

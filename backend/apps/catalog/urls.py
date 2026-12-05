@@ -10,6 +10,7 @@ urlpatterns = [
     path("collections/<slug:slug>/", views.collection_detail),
     path("products/", views.product_list),
     path("products/<slug:slug>/reviews/", views.product_reviews),
+    path("reviews/<int:pk>/", views.review_detail),
     path("products/<slug:slug>/", views.product_detail),
     path("back-in-stock/", views.back_in_stock_subscriptions),
     path("back-in-stock/cancel/", views.back_in_stock_cancel),

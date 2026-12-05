@@ -1,7 +1,7 @@
 import { seedDB } from "./seed";
 
 export type DBState = ReturnType<typeof seedDB>;
-export type { DBProduct, DBVariant, DBUser, DBCartItem, DBOrder, DBOutfit, DBOutfitItem, DBBackInStockSubscription } from "./seed";
+export type { DBProduct, DBVariant, DBUser, DBCartItem, DBOrder, DBOutfit, DBOutfitItem, DBBackInStockSubscription, DBReview } from "./seed";
 
 
 const KEY = "studio_mock_db_v2";

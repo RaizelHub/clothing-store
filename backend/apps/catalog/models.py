@@ -130,10 +130,12 @@ class Review(models.Model):
     STATUS_PENDING = "pending"
     STATUS_APPROVED = "approved"
     STATUS_HIDDEN = "hidden"
+    STATUS_REJECTED = "rejected"
     STATUS_CHOICES = [
         (STATUS_PENDING, "Pending"),
         (STATUS_APPROVED, "Approved"),
         (STATUS_HIDDEN, "Hidden"),
+        (STATUS_REJECTED, "Rejected"),
     ]
 
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="reviews")
@@ -142,10 +144,27 @@ class Review(models.Model):
     rating = models.PositiveSmallIntegerField()
     comment = models.TextField(blank=True)
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_PENDING)
+    verified_purchase = models.BooleanField(default=False)
+    verified_order = models.ForeignKey(
+        "orders.Order",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="verified_reviews",
+    )
+    moderation_note = models.CharField(max_length=300, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["product", "user"],
+                condition=models.Q(user__isnull=False),
+                name="uniq_review_per_user_product",
+            )
+        ]
 
     def __str__(self):
         return f"{self.product.name} — {self.rating}★"

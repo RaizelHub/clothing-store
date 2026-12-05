@@ -86,8 +86,12 @@ export const cardSchema = z.object({
 export type CardInput = z.infer<typeof cardSchema>;
 
 export const reviewSchema = z.object({
-  rating: z.coerce.number().int().min(1, "Select a rating.").max(5),
-  comment: z.string().trim().min(3, "A short comment helps other shoppers.").max(600),
+  rating: z.coerce.number().int().min(1, "Select a rating between 1 and 5.").max(5),
+  comment: z
+    .string()
+    .trim()
+    .min(3, "Review comment must be at least 3 characters.")
+    .max(1000, "Review comment cannot exceed 1000 characters."),
 });
 export type ReviewInput = z.infer<typeof reviewSchema>;
 

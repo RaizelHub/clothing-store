@@ -97,11 +97,40 @@ class VariantSummarySerializer(serializers.ModelSerializer):
 
 class ReviewSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
+    product_slug = serializers.CharField(source="product.slug", read_only=True)
+    is_owner = serializers.SerializerMethodField()
+    moderation_note = serializers.SerializerMethodField()
 
     class Meta:
         model = Review
-        fields = ["id", "product", "product_name", "user_name", "rating", "comment", "status", "created_at"]
-        read_only_fields = ["product", "product_name", "user_name", "rating", "comment", "status", "created_at"]
+        fields = [
+            "id",
+            "product",
+            "product_name",
+            "product_slug",
+            "user_name",
+            "rating",
+            "comment",
+            "status",
+            "verified_purchase",
+            "moderation_note",
+            "is_owner",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+    def get_is_owner(self, obj):
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        return bool(user and user.is_authenticated and obj.user_id == user.id)
+
+    def get_moderation_note(self, obj):
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if user and user.is_authenticated and (user.is_staff or obj.user_id == user.id):
+            return obj.moderation_note
+        return ""
 
 
 def units_sold_annotation():
@@ -214,7 +243,9 @@ class ProductDetailSerializer(ProductSummarySerializer):
     collection_ids = serializers.SerializerMethodField()
     average_rating = serializers.SerializerMethodField()
     review_count = serializers.SerializerMethodField()
+    rating_distribution = serializers.SerializerMethodField()
     reviews = serializers.SerializerMethodField()
+    my_review = serializers.SerializerMethodField()
 
     class Meta(ProductSummarySerializer.Meta):
         fields = ProductSummarySerializer.Meta.fields + [
@@ -225,7 +256,9 @@ class ProductDetailSerializer(ProductSummarySerializer):
             "collection_ids",
             "average_rating",
             "review_count",
+            "rating_distribution",
             "reviews",
+            "my_review",
         ]
 
     def get_collection_ids(self, obj):
@@ -234,17 +267,38 @@ class ProductDetailSerializer(ProductSummarySerializer):
     def _approved_reviews(self, obj):
         return obj.reviews.filter(status=Review.STATUS_APPROVED)
 
+    def _get_rating_summary(self, obj):
+        cache = getattr(self, "_rating_summary_cache", None)
+        if cache is None:
+            cache = {}
+            self._rating_summary_cache = cache
+        if obj.pk not in cache:
+            from .reviews_service import compute_product_rating_summary
+
+            cache[obj.pk] = compute_product_rating_summary(obj)
+        return cache[obj.pk]
+
     def get_average_rating(self, obj):
-        agg = self._approved_reviews(obj).aggregate(avg=models.Avg("rating"))
-        if agg["avg"] is None:
-            return None
-        return float(round(agg["avg"], 1))
+        return self._get_rating_summary(obj)["average_rating"]
 
     def get_review_count(self, obj):
-        return self._approved_reviews(obj).count()
+        return self._get_rating_summary(obj)["review_count"]
+
+    def get_rating_distribution(self, obj):
+        return self._get_rating_summary(obj)["rating_distribution"]
 
     def get_reviews(self, obj):
-        return ReviewSerializer(self._approved_reviews(obj), many=True).data
+        return ReviewSerializer(self._approved_reviews(obj)[:10], many=True, context=self.context).data
+
+    def get_my_review(self, obj):
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if not user or not user.is_authenticated:
+            return None
+        mine = obj.reviews.filter(user=user).first()
+        if not mine:
+            return None
+        return ReviewSerializer(mine, context=self.context).data
 
 
 class CollectionSerializer(serializers.ModelSerializer):
