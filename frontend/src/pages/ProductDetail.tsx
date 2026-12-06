@@ -265,7 +265,10 @@ export function ProductDetailPage() {
                 >
                   {selectedVariant && selectedVariant.stock === 0 ? "Sold out" : "Add to Bag"}
                 </Button>
-                <WishlistButton productId={product.id} />
+                <WishlistButton
+                  productId={product.id}
+                  variantId={selectedVariant?.id ?? null}
+                />
               </div>
 
               {addNotice && (
@@ -377,24 +380,74 @@ export function ProductDetailPage() {
   );
 }
 
-function WishlistButton({ productId }: { productId: number }) {
+function WishlistButton({
+  productId,
+  variantId,
+}: {
+  productId: number;
+  variantId?: number | null;
+}) {
   const { data: wishlist = [] } = useWishlist();
   const { add, remove } = useWishlistActions();
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const wished = wishlist.some((w) => w.product.id === productId);
+  const isBusy = add.isPending || remove.isPending;
+
+  const handleToggle = () => {
+    setErrorMsg(null);
+    if (wished) {
+      remove.mutate(productId, {
+        onSuccess: () => {
+          setFeedback("Removed from wishlist");
+          setTimeout(() => setFeedback(null), 2200);
+        },
+        onError: (err) => setErrorMsg(getApiErrorMessage(err, "Could not remove from wishlist.")),
+      });
+    } else {
+      add.mutate(
+        { product_id: productId, variant_id: variantId ?? null },
+        {
+          onSuccess: () => {
+            setFeedback("Saved to wishlist");
+            setTimeout(() => setFeedback(null), 2200);
+          },
+          onError: (err) => setErrorMsg(getApiErrorMessage(err, "Could not save to wishlist.")),
+        },
+      );
+    }
+  };
+
   return (
-    <button
-      type="button"
-      aria-label={wished ? "Remove from wishlist" : "Add to wishlist"}
-      onClick={() => (wished ? remove.mutate(productId) : add.mutate(productId))}
-      className={cn(
-        "flex size-12 items-center justify-center border transition-all duration-300",
-        wished
-          ? "border-ink bg-ink text-paper"
-          : "border-stone-300 text-ink/70 hover:border-ink hover:text-ink bg-paper"
+    <div className="relative">
+      <button
+        type="button"
+        disabled={isBusy}
+        aria-label={wished ? "Remove from wishlist" : "Add to wishlist"}
+        aria-pressed={wished}
+        title={errorMsg ?? feedback ?? (wished ? "Remove from wishlist" : "Save to wishlist")}
+        onClick={handleToggle}
+        className={cn(
+          "flex size-12 items-center justify-center border transition-all duration-300 disabled:opacity-50",
+          wished
+            ? "border-ink bg-ink text-paper"
+            : "border-stone-300 text-ink/70 hover:border-ink hover:text-ink bg-paper"
+        )}
+      >
+        <Heart size={18} strokeWidth={1.5} fill={wished ? "currentColor" : "none"} />
+      </button>
+      {(feedback || errorMsg) && (
+        <span
+          role={errorMsg ? "alert" : "status"}
+          className={cn(
+            "absolute right-0 top-14 z-20 whitespace-nowrap rounded px-2.5 py-1 text-[10px] uppercase tracking-wider shadow-sm",
+            errorMsg ? "bg-red-700 text-white" : "bg-ink text-paper",
+          )}
+        >
+          {errorMsg ?? feedback}
+        </span>
       )}
-    >
-      <Heart size={18} strokeWidth={1.5} fill={wished ? "currentColor" : "none"} />
-    </button>
+    </div>
   );
 }
 

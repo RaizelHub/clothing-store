@@ -40,10 +40,25 @@ class WishlistItem(models.Model):
     )
     owner_key = models.CharField(max_length=64, null=True, blank=True)
     product = models.ForeignKey("catalog.Product", on_delete=models.CASCADE, related_name="+")
+    variant = models.ForeignKey(
+        "catalog.ProductVariant", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "product"],
+                condition=models.Q(user__isnull=False),
+                name="uniq_wishlist_user_product",
+            ),
+            models.UniqueConstraint(
+                fields=["owner_key", "product"],
+                condition=models.Q(owner_key__isnull=False),
+                name="uniq_wishlist_guest_product",
+            ),
+        ]
 
     def __str__(self):
         return self.product.slug

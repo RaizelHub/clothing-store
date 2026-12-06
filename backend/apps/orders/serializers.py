@@ -54,17 +54,18 @@ class CartItemSerializer(serializers.ModelSerializer):
 
 class WishlistItemSerializer(serializers.ModelSerializer):
     product = serializers.SerializerMethodField()
-    variant_id = serializers.SerializerMethodField()
+    variant_id = serializers.IntegerField(read_only=True)
+    variants = serializers.SerializerMethodField()
 
     class Meta:
         model = WishlistItem
-        fields = ["id", "product", "variant_id", "created_at"]
+        fields = ["id", "product", "variant_id", "variants", "created_at"]
 
     def get_product(self, obj):
         return ProductSummarySerializer(obj.product, context=self.context).data
 
-    def get_variant_id(self, obj):
-        return None
+    def get_variants(self, obj):
+        return VariantSummarySerializer(obj.product.variants.all(), many=True).data
 
 
 class CouponSerializer(serializers.ModelSerializer):

@@ -250,6 +250,24 @@
   border-radius: 50%;
   background: var(--studio-wine);
 }
+.wishlist-count {
+  position: absolute;
+  top: 2px;
+  right: 1px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 9999px;
+  background: var(--studio-wine);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  letter-spacing: 0;
+}
 .studio-bag-button {
   display: flex;
   align-items: center;

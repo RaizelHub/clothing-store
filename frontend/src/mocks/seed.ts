@@ -59,6 +59,13 @@ export interface DBCartItem {
   quantity: number;
 }
 
+export interface DBWishItem {
+  id?: number;
+  product_id: number;
+  variant_id: number | null;
+  created_at: string;
+}
+
 export interface DBBackInStockSubscription {
   id: number;
   user_id: number | null;
@@ -784,7 +791,7 @@ export function seedDB(): {
   products: DBProduct[];
   users: DBUser[];
   carts: Record<string, DBCartItem[]>;
-  wishes: Record<string, number[]>;
+  wishes: Record<string, Array<number | DBWishItem>>;
   orders: DBOrder[];
   coupons: Coupon[];
   reviews: DBReview[];
@@ -1299,8 +1306,8 @@ export function seedDB(): {
     outfits,
     products,
     users: [admin, ...customers],
-    carts: {},
-    wishes: {},
+    carts: {} as Record<string, DBCartItem[]>,
+    wishes: {} as Record<string, Array<number | DBWishItem>>,
     orders,
     coupons,
     reviews,

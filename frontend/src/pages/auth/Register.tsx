@@ -5,6 +5,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { registerSchema, type RegisterInput } from "@/lib/validation";
 import { useRegister } from "@/hooks/auth";
 import { useMergeCart } from "@/hooks/useCart";
+import { useWishlistActions } from "@/hooks/useWishlist";
 import { verifyEmail } from "@/api/auth";
 import { AuthLayout } from "./AuthLayout";
 import { Button } from "@/components/ui/Button";
@@ -15,6 +16,7 @@ import { getApiErrorMessage } from "@/lib/errors";
 export function RegisterPage() {
   const register = useRegister();
   const mergeCart = useMergeCart();
+  const { merge: mergeWishlist } = useWishlistActions();
   const navigate = useNavigate();
   const [demoToken, setDemoToken] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -34,7 +36,12 @@ export function RegisterPage() {
         onSuccess: (result) => {
           setDemoToken(result.demo_verification_token ?? null);
           mergeCart.mutate(undefined, {
-            onSettled: () => navigate("/verify-email", { state: { token: result.demo_verification_token } }),
+            onSettled: () => {
+              mergeWishlist.mutate(undefined, {
+                onSettled: () =>
+                  navigate("/verify-email", { state: { token: result.demo_verification_token } }),
+              });
+            },
           });
         },
         onError: (e) => setNotice(getApiErrorMessage(e)),

@@ -262,31 +262,176 @@ def cart_merge(request):
 # --- Wishlist --------------------------------------------------------------------
 
 
-@api_view(["GET", "POST"])
+def _wishlist_qs(user, key: str):
+    base = WishlistItem.objects.select_related("product__category", "variant").prefetch_related(
+        "product__images",
+        "product__variants__color",
+        "product__variants__size",
+    )
+    if user:
+        return base.filter(user=user)
+    return base.filter(owner_key=key)
+
+
+def _wishlist_data(user, key: str, request=None) -> list:
+    items = _wishlist_qs(user, key)
+    return WishlistItemSerializer(items, many=True, context={"request": request} if request else {}).data
+
+
+@api_view(["GET", "POST", "DELETE"])
 @permission_classes([AllowAny])
 def wishlist_view(request):
     user, key = _owner(request)
     if request.method == "GET":
-        items = WishlistItem.objects.filter(user=user) if user else WishlistItem.objects.filter(owner_key=key)
-        return Response(WishlistItemSerializer(items, many=True).data)
+        return Response(_wishlist_data(user, key, request))
+
+    if request.method == "DELETE":
+        if user:
+            WishlistItem.objects.filter(user=user).delete()
+        else:
+            WishlistItem.objects.filter(owner_key=key).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
     product = Product.objects.filter(pk=request.data.get("product_id")).first()
     if not product:
-        raise NotFound("Not found.")
-    created = WishlistItem.objects.get_or_create(
-        user=user if user else None, owner_key=None if user else key, product=product,
-        defaults={"owner_key": None if user else key},
+        raise NotFound("Product not found.")
+
+    raw_variant_id = request.data.get("variant_id")
+    variant = None
+    if raw_variant_id is not None and raw_variant_id != "":
+        variant = ProductVariant.objects.filter(pk=raw_variant_id, product=product).first()
+        if not variant:
+            raise ValidationError({"variant_id": ["Selected variant does not belong to this product."]})
+
+    if user:
+        item, created = WishlistItem.objects.get_or_create(
+            user=user,
+            product=product,
+            defaults={"owner_key": None, "variant": variant},
+        )
+    else:
+        item, created = WishlistItem.objects.get_or_create(
+            owner_key=key,
+            product=product,
+            defaults={"user": None, "variant": variant},
+        )
+
+    if not created and variant is not None and item.variant_id != variant.id:
+        item.variant = variant
+        item.save(update_fields=["variant"])
+
+    return Response(
+        {
+            "id": item.id,
+            "product_id": product.pk,
+            "variant_id": item.variant_id,
+            "created": created,
+            "count": _wishlist_qs(user, key).count(),
+        },
+        status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
     )
-    return Response({"product_id": product.pk}, status=status.HTTP_201_CREATED)
 
 
 @api_view(["DELETE"])
 @permission_classes([AllowAny])
 def wishlist_delete(request, product_id):
     user, key = _owner(request)
-    WishlistItem.objects.filter(user=user, product_id=product_id) if user else WishlistItem.objects.filter(
-        owner_key=key, product_id=product_id
-    ).delete()
+    if user:
+        WishlistItem.objects.filter(user=user, product_id=product_id).delete()
+    else:
+        WishlistItem.objects.filter(owner_key=key, product_id=product_id).delete()
     return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@transaction.atomic
+def wishlist_merge(request):
+    """Merge guest session wishlist into the authenticated user's wishlist without duplicates."""
+    user = _require_auth(request)
+    guest_key = _guest_key_from_request(request)
+    guest_items = list(
+        WishlistItem.objects.filter(owner_key=guest_key).select_related("product", "variant")
+    )
+    if guest_key != "guest:default" and not guest_items:
+        guest_items = list(
+            WishlistItem.objects.filter(owner_key="guest:default").select_related("product", "variant")
+        )
+
+    for g in guest_items:
+        existing = WishlistItem.objects.filter(user=user, product=g.product).first()
+        if existing:
+            if existing.variant_id is None and g.variant_id is not None:
+                existing.variant = g.variant
+                existing.save(update_fields=["variant"])
+            g.delete()
+        else:
+            g.user = user
+            g.owner_key = None
+            g.save(update_fields=["user", "owner_key"])
+
+    return Response(_wishlist_data(user, "", request))
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@transaction.atomic
+def wishlist_move_to_cart(request, product_id):
+    """
+    Validate selected variant + live stock and move a saved wishlist item into the active cart.
+    Does not auto-select an invalid or out-of-stock variant.
+    """
+    user, key = _owner(request)
+    wish_item = _wishlist_qs(user, key).filter(product_id=product_id).first()
+    if not wish_item:
+        raise NotFound("Wishlist item not found.")
+
+    raw_vid = request.data.get("variant_id")
+    target_vid = raw_vid if raw_vid not in (None, "") else wish_item.variant_id
+    if not target_vid:
+        raise ValidationError({"variant_id": ["Please select an available color and size before adding to bag."]})
+
+    variant = ProductVariant.objects.select_for_update().filter(pk=target_vid, product_id=product_id).first()
+    if not variant:
+        raise ValidationError({"variant_id": ["Selected size/color variant is invalid for this product."]})
+    if variant.stock <= 0:
+        raise ValidationError({"variant_id": ["Selected variant is currently out of stock."]})
+
+    raw_qty = request.data.get("quantity", 1)
+    try:
+        quantity = int(raw_qty)
+        if quantity <= 0:
+            raise ValueError()
+    except (TypeError, ValueError):
+        raise ValidationError({"quantity": ["Quantity must be a positive integer."]})
+
+    cart = _cart(request)
+    cart_item = cart.items.filter(variant=variant).first()
+    current_qty = cart_item.quantity if cart_item else 0
+    if current_qty + quantity > variant.stock:
+        available_more = max(0, variant.stock - current_qty)
+        msg = (
+            f"You already have the maximum available stock ({variant.stock}) of {variant.sku} in your bag."
+            if available_more == 0
+            else f"Only {available_more} more available for {variant.sku} ({variant.stock} in stock)."
+        )
+        raise ValidationError({"quantity": [msg]})
+
+    if cart_item:
+        cart_item.quantity = current_qty + quantity
+        cart_item.save(update_fields=["quantity"])
+    else:
+        CartItem.objects.create(cart=cart, variant=variant, quantity=quantity)
+
+    if not request.data.get("keep_in_wishlist"):
+        wish_item.delete()
+
+    return Response(
+        {
+            "cart": _cart_data(cart),
+            "wishlist": _wishlist_data(user, key, request),
+        }
+    )
 
 
 # --- Checkout -----------------------------------------------------------------------

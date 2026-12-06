@@ -10,7 +10,7 @@
 import type { AxiosResponse } from "axios";
 import { AxiosError } from "axios";
 import type { InternalAxiosRequestConfig } from "axios";
-import type { DBState, DBProduct, DBVariant, DBUser, DBCartItem, DBOrder, DBOutfit, DBOutfitItem, DBBackInStockSubscription, DBReview } from "./db";
+import type { DBState, DBProduct, DBVariant, DBUser, DBCartItem, DBWishItem, DBOrder, DBOutfit, DBOutfitItem, DBBackInStockSubscription, DBReview } from "./db";
 
 import { getDB, saveDB } from "./db";
 import { nextId } from "./seed";
@@ -399,6 +399,47 @@ function getCart(db: DBState, me: DBUser | null, headers?: Record<string, string
     subtotal: centsToStr(subtotal),
     items,
   };
+}
+
+function normalizeWishList(db: DBState, key: string): DBWishItem[] {
+  const raw = db.wishes[key] ?? [];
+  const out: DBWishItem[] = [];
+  const seen = new Set<number>();
+  for (const entry of raw) {
+    const pid = typeof entry === "number" ? entry : entry.product_id;
+    if (seen.has(pid)) continue;
+    if (!db.products.some((p) => p.id === pid)) continue;
+    seen.add(pid);
+    out.push(
+      typeof entry === "number"
+        ? { id: nextId(db.seq, "wish"), product_id: pid, variant_id: null, created_at: new Date().toISOString() }
+        : {
+            id: entry.id ?? nextId(db.seq, "wish"),
+            product_id: pid,
+            variant_id: entry.variant_id ?? null,
+            created_at: entry.created_at || new Date().toISOString(),
+          },
+    );
+  }
+  return out;
+}
+
+function getWishlist(db: DBState, key: string): WishlistItem[] {
+  const entries = normalizeWishList(db, key);
+  db.wishes[key] = entries;
+  return entries
+    .map<WishlistItem | null>((entry, idx) => {
+      const p = db.products.find((pp) => pp.id === entry.product_id);
+      if (!p) return null;
+      return {
+        id: entry.id ?? idx + 1,
+        product: productSummary(db, p),
+        variant_id: entry.variant_id ?? null,
+        variants: p.variants.map((v) => variantSummary(db, p, v)),
+        created_at: entry.created_at,
+      };
+    })
+    .filter((i): i is WishlistItem => i !== null);
 }
 
 function orderForUser(db: DBState, userId: number): Order[] {
@@ -1449,15 +1490,7 @@ const routes: MockRoute[] = [
     pattern: /^\/wishlist\/?$/,
     handler: ({ db, me, headers }) => {
       const key = String(ownerKey(me, headers));
-      const ids = db.wishes[key] ?? [];
-      const items: WishlistItem[] = ids
-        .map<WishlistItem | null>((pid, idx) => {
-          const p = db.products.find((pp) => pp.id === pid);
-          if (!p) return null;
-          return { id: idx + 1, product: productSummary(db, p), variant_id: null, created_at: new Date().toISOString() };
-        })
-        .filter((i): i is WishlistItem => i !== null);
-      return ok(200, items);
+      return ok(200, getWishlist(db, key));
     },
   },
   {
@@ -1467,12 +1500,57 @@ const routes: MockRoute[] = [
       const pid = Number(body.product_id);
       const p = db.products.find((pp) => pp.id === pid);
       if (!p) fail(404, { detail: "Not found." });
+      const rawVid = body.variant_id;
+      let vid: number | null = null;
+      if (rawVid !== undefined && rawVid !== null && rawVid !== "") {
+        vid = Number(rawVid);
+        if (!p.variants.some((v) => v.id === vid)) {
+          fail(400, errField("variant_id", "Selected variant does not belong to this product."));
+        }
+      }
       const key = String(ownerKey(me, headers));
-      const ids = db.wishes[key] ?? [];
-      if (!ids.includes(pid)) ids.push(pid);
-      db.wishes[key] = ids;
+      const entries = normalizeWishList(db, key);
+      const existing = entries.find((e) => e.product_id === pid);
+      if (existing) {
+        if (vid !== null && existing.variant_id !== vid) {
+          existing.variant_id = vid;
+          db.wishes[key] = entries;
+          saveDB();
+        }
+        return ok(200, {
+          id: existing.id,
+          product_id: pid,
+          variant_id: existing.variant_id,
+          created: false,
+          count: entries.length,
+        });
+      }
+      const item: DBWishItem = {
+        id: nextId(db.seq, "wish"),
+        product_id: pid,
+        variant_id: vid,
+        created_at: new Date().toISOString(),
+      };
+      entries.push(item);
+      db.wishes[key] = entries;
       saveDB();
-      return ok(201, { product_id: pid });
+      return ok(201, {
+        id: item.id,
+        product_id: pid,
+        variant_id: item.variant_id,
+        created: true,
+        count: entries.length,
+      });
+    },
+  },
+  {
+    method: "delete",
+    pattern: /^\/wishlist\/?$/,
+    handler: ({ db, me, headers }) => {
+      const key = String(ownerKey(me, headers));
+      db.wishes[key] = [];
+      saveDB();
+      return ok(204, null);
     },
   },
   {
@@ -1480,9 +1558,93 @@ const routes: MockRoute[] = [
     pattern: /^\/wishlist\/(\d+)\/?$/,
     handler: ({ db, me, headers }, m) => {
       const key = String(ownerKey(me, headers));
-      db.wishes[key] = (db.wishes[key] ?? []).filter((pid) => pid !== Number(m[1]));
+      const pid = Number(m[1]);
+      db.wishes[key] = normalizeWishList(db, key).filter((e) => e.product_id !== pid);
       saveDB();
       return ok(204, null);
+    },
+  },
+  {
+    method: "post",
+    pattern: /^\/wishlist\/merge\/?$/,
+    handler: ({ db, me, headers }) => {
+      if (!me) fail(401, { detail: "Authentication credentials were not provided." });
+      const userKey = String(me.id);
+      const guestKey = String(ownerKey(null, headers));
+      const guestEntries = [
+        ...normalizeWishList(db, guestKey),
+        ...(guestKey !== "guest" ? normalizeWishList(db, "guest") : []),
+      ];
+      const mine = normalizeWishList(db, userKey);
+      for (const g of guestEntries) {
+        const existing = mine.find((m) => m.product_id === g.product_id);
+        if (!existing) {
+          mine.push(g);
+        } else if (existing.variant_id === null && g.variant_id !== null) {
+          existing.variant_id = g.variant_id;
+        }
+      }
+      db.wishes[userKey] = mine;
+      delete db.wishes[guestKey];
+      delete db.wishes["guest"];
+      saveDB();
+      return ok(200, getWishlist(db, userKey));
+    },
+  },
+  {
+    method: "post",
+    pattern: /^\/wishlist\/(\d+)\/move-to-cart\/?$/,
+    handler: ({ db, me, body, headers }, m) => {
+      const key = String(ownerKey(me, headers));
+      const pid = Number(m[1]);
+      const entries = normalizeWishList(db, key);
+      const wishEntry = entries.find((e) => e.product_id === pid);
+      if (!wishEntry) fail(404, { detail: "Wishlist item not found." });
+      const p = db.products.find((pp) => pp.id === pid);
+      if (!p) fail(404, { detail: "Product not found." });
+
+      const rawVid = body.variant_id !== undefined && body.variant_id !== null ? body.variant_id : wishEntry.variant_id;
+      if (rawVid === null || rawVid === undefined || rawVid === "") {
+        fail(400, errField("variant_id", "Please select a valid size and color before moving to bag."));
+      }
+      const v = p.variants.find((vv) => vv.id === Number(rawVid));
+      if (!v) {
+        fail(400, errField("variant_id", "Selected variant does not belong to this product."));
+      }
+      if (v.stock <= 0) {
+        fail(400, errField("variant_id", "This size is currently out of stock."));
+      }
+      const qty = Number(body.quantity ?? 1);
+      if (!Number.isInteger(qty) || qty < 1) {
+        fail(400, errField("quantity", "Quantity must be a positive integer."));
+      }
+
+      const cart = db.carts[key] ?? [];
+      const existing = cart.find((i) => i.variant_id === v.id);
+      const currentQty = existing ? existing.quantity : 0;
+      if (currentQty + qty > v.stock) {
+        const availableMore = Math.max(0, v.stock - currentQty);
+        if (availableMore === 0) {
+          fail(400, errField("quantity", `You already have the maximum available quantity (${v.stock}) in your bag.`));
+        }
+        fail(400, errField("quantity", `Only ${v.stock} available in this size. You can add at most ${availableMore} more.`));
+      }
+
+      if (existing) {
+        existing.quantity += qty;
+      } else {
+        cart.push({ id: nextId(db.seq, "cartItem"), variant_id: v.id, quantity: qty });
+      }
+      db.carts[key] = cart;
+
+      if (!body.keep_in_wishlist) {
+        db.wishes[key] = entries.filter((e) => e.product_id !== pid);
+      }
+      saveDB();
+      return ok(200, {
+        cart: getCart(db, me, headers),
+        wishlist: getWishlist(db, key),
+      });
     },
   },
 

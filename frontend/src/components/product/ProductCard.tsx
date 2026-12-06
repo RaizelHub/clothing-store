@@ -39,6 +39,7 @@ export function ProductCard({ product }: { product: ProductSummary }) {
   const { add, remove } = useWishlistActions();
   const wished = wishlist.some((w) => w.product.id === product.id);
 
+  const [wishMessage, setWishMessage] = useState<{ text: string; tone: "ok" | "error" } | null>(null);
   const [activeColorId, setActiveColorId] = useState<number | null>(null);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddError, setQuickAddError] = useState<string | null>(null);
@@ -175,16 +176,42 @@ export function ProductCard({ product }: { product: ProductSummary }) {
         <button
           aria-label={wished ? "Remove from wishlist" : "Add to wishlist"}
           aria-pressed={wished}
+          disabled={add.isPending || remove.isPending}
           onClick={(e) => {
             e.preventDefault();
+            e.stopPropagation();
             if (wished) {
-              remove.mutate(product.id);
+              remove.mutate(product.id, {
+                onSuccess: () => {
+                  setWishMessage({ text: "Removed", tone: "ok" });
+                  setTimeout(() => setWishMessage(null), 1800);
+                },
+                onError: (err) => {
+                  setWishMessage({
+                    text: getApiErrorMessage(err, "Failed to update wishlist"),
+                    tone: "error",
+                  });
+                  setTimeout(() => setWishMessage(null), 3000);
+                },
+              });
             } else {
-              add.mutate(product.id);
+              add.mutate(product.id, {
+                onSuccess: () => {
+                  setWishMessage({ text: "Saved", tone: "ok" });
+                  setTimeout(() => setWishMessage(null), 1800);
+                },
+                onError: (err) => {
+                  setWishMessage({
+                    text: getApiErrorMessage(err, "Failed to save item"),
+                    tone: "error",
+                  });
+                  setTimeout(() => setWishMessage(null), 3000);
+                },
+              });
             }
           }}
           className={cn(
-            "product-heart absolute right-3 top-3 z-10 flex size-10 items-center justify-center rounded-full backdrop-blur-md transition-all duration-300",
+            "product-heart absolute right-3 top-3 z-10 flex size-10 items-center justify-center rounded-full backdrop-blur-md transition-all duration-300 disabled:opacity-50",
             wished
               ? "bg-ink text-paper shadow-sm"
               : "bg-paper/85 text-ink/70 hover:bg-paper hover:text-ink shadow-subtle opacity-80 group-hover:opacity-100",
@@ -196,6 +223,17 @@ export function ProductCard({ product }: { product: ProductSummary }) {
             fill={wished ? "currentColor" : "none"}
           />
         </button>
+        {wishMessage && (
+          <div
+            role={wishMessage.tone === "error" ? "alert" : "status"}
+            className={cn(
+              "absolute right-3 top-14 z-10 rounded px-2 py-1 text-[10px] font-medium uppercase tracking-wider shadow-sm",
+              wishMessage.tone === "error" ? "bg-red-700 text-white" : "bg-ink text-paper",
+            )}
+          >
+            {wishMessage.text}
+          </div>
+        )}
 
         {/* Quick Add Bottom Bar / Trigger */}
         <div className="absolute inset-x-0 bottom-0 z-20 transition-all duration-300">

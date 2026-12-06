@@ -88,10 +88,14 @@ export function Navbar() {
           <Link
             to="/wishlist"
             className="nav-icon nav-wishlist"
-            aria-label={`Wishlist, ${wishlist.length} items`}
+            aria-label={`Wishlist, ${wishlist.length} ${wishlist.length === 1 ? "item" : "items"}`}
           >
             <Heart size={20} strokeWidth={1.5} />
-            {wishlist.length > 0 && <span className="wishlist-dot" />}
+            {wishlist.length > 0 && (
+              <span className="wishlist-count" aria-hidden="true">
+                {wishlist.length > 99 ? "99+" : wishlist.length}
+              </span>
+            )}
           </Link>
           <button
             onClick={openBag}

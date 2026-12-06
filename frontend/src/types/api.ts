@@ -190,6 +190,7 @@ export interface WishlistItem {
   id: number;
   product: ProductSummary;
   variant_id: number | null;
+  variants?: VariantSummary[];
   created_at: string;
 }
 

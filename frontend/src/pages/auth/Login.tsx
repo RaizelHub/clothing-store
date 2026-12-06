@@ -5,6 +5,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { loginSchema, type LoginInput } from "@/lib/validation";
 import { useLogin } from "@/hooks/auth";
 import { useMergeCart } from "@/hooks/useCart";
+import { useWishlistActions } from "@/hooks/useWishlist";
 import { AuthLayout } from "./AuthLayout";
 import { Button } from "@/components/ui/Button";
 import { Field, Input } from "@/components/ui/fields";
@@ -14,6 +15,7 @@ import { getApiErrorMessage } from "@/lib/errors";
 export function LoginPage() {
   const login = useLogin();
   const mergeCart = useMergeCart();
+  const { merge: mergeWishlist } = useWishlistActions();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const redirectTo = params.get("redirect") ?? "/account";
@@ -32,14 +34,18 @@ export function LoginPage() {
     setServerError(null);
   };
 
-  // Merge any guest cart items into the freshly-signed-in account.
+  // Merge any guest cart & wishlist items into the freshly-signed-in account.
   useEffect(() => {
     if (login.isSuccess) {
       mergeCart.mutate(undefined, {
-        onSettled: () => navigate(redirectTo, { replace: true }),
+        onSettled: () => {
+          mergeWishlist.mutate(undefined, {
+            onSettled: () => navigate(redirectTo, { replace: true }),
+          });
+        },
       });
     }
-  }, [login.isSuccess, mergeCart, navigate, redirectTo]);
+  }, [login.isSuccess, mergeCart, mergeWishlist, navigate, redirectTo]);
 
   const onSubmit = (values: LoginInput) => {
     setServerError(null);
