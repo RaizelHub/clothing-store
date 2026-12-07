@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Heart, Loader2 } from "lucide-react";
+import { ArrowLeftRight, Heart, Loader2 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import type { ProductSummary } from "@/types/api";
 import { getProduct } from "@/api/products";
@@ -10,6 +10,7 @@ import { getApiErrorMessage } from "@/lib/errors";
 import { getImageSrcSet, getImageUrl, getProductCardImages } from "@/lib/images";
 import { useWishlist, useWishlistActions } from "@/hooks/useWishlist";
 import { useAddToCart } from "@/hooks/useCart";
+import { useCompareStore } from "@/store/useCompareStore";
 import { useUIStore } from "@/store/useUIStore";
 
 function Price({ product }: { product: ProductSummary }) {
@@ -38,6 +39,8 @@ export function ProductCard({ product }: { product: ProductSummary }) {
   const { data: wishlist = [] } = useWishlist();
   const { add, remove } = useWishlistActions();
   const wished = wishlist.some((w) => w.product.id === product.id);
+  const compared = useCompareStore((s) => s.items.some((i) => i.id === product.id));
+  const toggleCompare = useCompareStore((s) => s.toggleItem);
 
   const [wishMessage, setWishMessage] = useState<{ text: string; tone: "ok" | "error" } | null>(null);
   const [activeColorId, setActiveColorId] = useState<number | null>(null);
@@ -162,8 +165,8 @@ export function ProductCard({ product }: { product: ProductSummary }) {
                   badge === "SOLD OUT"
                     ? "bg-stone-900 text-stone-200 border border-stone-700 shadow-sm"
                     : badge === "SALE"
-                    ? "bg-accent text-white"
-                    : "bg-ink text-paper",
+                      ? "bg-accent text-white"
+                      : "bg-ink text-paper",
                 )}
               >
                 {badge}
@@ -223,11 +226,37 @@ export function ProductCard({ product }: { product: ProductSummary }) {
             fill={wished ? "currentColor" : "none"}
           />
         </button>
+        {/* Compare Button: Below Wishlist */}
+        <button
+          type="button"
+          aria-label={compared ? `Remove ${product.name} from comparison` : `Add ${product.name} to comparison`}
+          aria-pressed={compared}
+          title={compared ? "In comparison (click to remove)" : "Compare piece"}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const result = toggleCompare(product);
+            setWishMessage({
+              text: result.status === "limit_reached" ? "Compare limit (4 max)" : result.status === "added" ? "Added to compare" : "Removed compare",
+              tone: result.status === "limit_reached" ? "error" : "ok",
+            });
+            setTimeout(() => setWishMessage(null), 2400);
+          }}
+          className={cn(
+            "absolute right-3 top-14 z-10 flex size-9 items-center justify-center rounded-full backdrop-blur-md transition-all duration-300",
+            compared
+              ? "bg-ink text-paper shadow-sm"
+              : "bg-paper/85 text-ink/70 hover:bg-paper hover:text-ink shadow-subtle opacity-80 group-hover:opacity-100",
+          )}
+        >
+          <ArrowLeftRight size={13} strokeWidth={1.5} />
+        </button>
+
         {wishMessage && (
           <div
             role={wishMessage.tone === "error" ? "alert" : "status"}
             className={cn(
-              "absolute right-3 top-14 z-10 rounded px-2 py-1 text-[10px] font-medium uppercase tracking-wider shadow-sm",
+              "absolute right-3 bottom-12 z-20 rounded px-2 py-1 text-[10px] font-medium uppercase tracking-wider shadow-sm",
               wishMessage.tone === "error" ? "bg-red-700 text-white" : "bg-ink text-paper",
             )}
           >
@@ -289,12 +318,12 @@ export function ProductCard({ product }: { product: ProductSummary }) {
                         activeColorId ?? fullProduct?.colors[0]?.id;
                       const variant = fullProduct
                         ? (fullProduct.variants.find(
-                            (v) =>
-                              v.size.id === size.id &&
-                              (targetColorId
-                                ? v.color.id === targetColorId
-                                : true),
-                          ) ??
+                          (v) =>
+                            v.size.id === size.id &&
+                            (targetColorId
+                              ? v.color.id === targetColorId
+                              : true),
+                        ) ??
                           fullProduct.variants.find(
                             (v) => v.size.id === size.id,
                           ))

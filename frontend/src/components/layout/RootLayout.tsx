@@ -5,6 +5,7 @@ import { MobileNav } from "./MobileNav";
 import { Footer } from "./Footer";
 import { SearchOverlay } from "./SearchOverlay";
 import { CartDrawer } from "@/components/cart/CartDrawer";
+import { CompareBar } from "@/components/product/CompareBar";
 
 function RouteLoadingFallback() {
   return (
@@ -27,6 +28,7 @@ export function RootLayout() {
       <MobileNav />
       <SearchOverlay />
       <CartDrawer />
+      <CompareBar />
       <main id="main-content" tabIndex={-1} className="flex-1">
         <Suspense fallback={<RouteLoadingFallback />}>
           <Outlet />

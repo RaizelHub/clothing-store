@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, Ruler, Heart, Truck, RefreshCw } from "lucide-react";
+import { ArrowLeftRight, ChevronDown, Ruler, Heart, Truck, RefreshCw } from "lucide-react";
 import { getProduct, getProducts } from "@/api/products";
 import { ProductGallery } from "@/components/product/ProductGallery";
 import { VariantPicker } from "@/components/product/VariantPicker";
@@ -15,6 +15,7 @@ import { ProductGrid } from "@/components/product/ProductGrid";
 import { useUIStore } from "@/store/useUIStore";
 import { useAddToCart } from "@/hooks/useCart";
 import { useWishlist, useWishlistActions } from "@/hooks/useWishlist";
+import { useCompareStore } from "@/store/useCompareStore";
 import { trackRecentlyViewed } from "@/hooks/useRecentlyViewed";
 import { getApiErrorMessage } from "@/lib/errors";
 import { formatMoney } from "@/lib/format";
@@ -269,6 +270,7 @@ export function ProductDetailPage() {
                   productId={product.id}
                   variantId={selectedVariant?.id ?? null}
                 />
+                <CompareButton product={product} />
               </div>
 
               {addNotice && (
@@ -445,6 +447,52 @@ function WishlistButton({
           )}
         >
           {errorMsg ?? feedback}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function CompareButton({ product }: { product: Parameters<ReturnType<typeof useCompareStore.getState>["toggleItem"]>[0] }) {
+  const compared = useCompareStore((s) => s.items.some((i) => i.id === product.id));
+  const toggleItem = useCompareStore((s) => s.toggleItem);
+  const [notice, setNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+
+  const handleToggle = () => {
+    const result = toggleItem(product);
+    setNotice({
+      tone: result.status === "limit_reached" ? "error" : "ok",
+      text: result.message,
+    });
+    setTimeout(() => setNotice(null), 2800);
+  };
+
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        aria-label={compared ? "Remove from comparison" : "Add to comparison"}
+        aria-pressed={compared}
+        title={compared ? "Remove from comparison" : "Compare product"}
+        onClick={handleToggle}
+        className={cn(
+          "flex size-12 items-center justify-center border transition-all duration-300",
+          compared
+            ? "border-ink bg-ink text-paper"
+            : "border-stone-300 text-ink/70 hover:border-ink hover:text-ink bg-paper"
+        )}
+      >
+        <ArrowLeftRight size={18} strokeWidth={1.5} />
+      </button>
+      {notice && (
+        <span
+          role={notice.tone === "error" ? "alert" : "status"}
+          className={cn(
+            "absolute right-0 top-14 z-20 whitespace-nowrap rounded px-2.5 py-1 text-[10px] uppercase tracking-wider shadow-sm",
+            notice.tone === "error" ? "bg-red-700 text-white" : "bg-ink text-paper",
+          )}
+        >
+          {notice.text}
         </span>
       )}
     </div>

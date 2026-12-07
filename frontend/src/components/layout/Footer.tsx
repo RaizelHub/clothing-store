@@ -86,6 +86,14 @@ export function Footer() {
                   Shop the Look
                 </Link>
               </li>
+              <li>
+                <Link
+                  to="/compare"
+                  className="transition-colors hover:text-ink"
+                >
+                  Compare Pieces
+                </Link>
+              </li>
             </ul>
           </div>
 

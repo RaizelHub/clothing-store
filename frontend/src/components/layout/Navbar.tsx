@@ -7,8 +7,10 @@ import {
   Heart,
   ShoppingBag,
   ArrowUpRight,
+  ArrowLeftRight,
 } from "lucide-react";
 import { useUIStore } from "@/store/useUIStore";
+import { useCompareStore } from "@/store/useCompareStore";
 import { useCart } from "@/hooks/useCart";
 import { useWishlist } from "@/hooks/useWishlist";
 import { useSession } from "@/hooks/auth";
@@ -28,6 +30,7 @@ export function Navbar() {
   const openSearch = useUIStore((s) => s.openSearch);
   const { data: cart } = useCart();
   const { data: wishlist = [] } = useWishlist();
+  const compareCount = useCompareStore((s) => s.items.length);
   const { data: me } = useSession();
   const [scrolled, setScrolled] = useState(false);
   const count = cart?.item_count ?? 0;
@@ -84,6 +87,18 @@ export function Navbar() {
             aria-label={me ? "Customer account" : "Sign in"}
           >
             <User size={20} strokeWidth={1.5} />
+          </Link>
+          <Link
+            to="/compare"
+            className="nav-icon nav-compare"
+            aria-label={`Compare products, ${compareCount} ${compareCount === 1 ? "item" : "items"}`}
+          >
+            <ArrowLeftRight size={19} strokeWidth={1.5} />
+            {compareCount > 0 && (
+              <span className="wishlist-count" aria-hidden="true">
+                {compareCount}
+              </span>
+            )}
           </Link>
           <Link
             to="/wishlist"

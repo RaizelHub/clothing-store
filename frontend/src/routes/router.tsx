@@ -8,6 +8,7 @@ import { Collections, CollectionPage } from "@/pages/Collections";
 import { SearchPage } from "@/pages/SearchPage";
 import { ProductDetailPage } from "@/pages/ProductDetail";
 import { WishlistPage } from "@/pages/Wishlist";
+import { ComparePage } from "@/pages/Compare";
 
 // Route-level code splitting for heavy & protected sections
 const CheckoutPage = lazy(() => import("@/pages/Checkout").then((m) => ({ default: m.CheckoutPage })));
@@ -70,6 +71,7 @@ export const router = createBrowserRouter([
       { path: "/search", element: <SearchPage /> },
       { path: "/products/:slug", element: <ProductDetailPage /> },
       { path: "/wishlist", element: <WishlistPage /> },
+      { path: "/compare", element: <ComparePage /> },
       { path: "/checkout", element: <CheckoutPage /> },
       { path: "/checkout/success/:orderNumber", element: <CheckoutSuccessPage /> },
       { path: "/terms", element: <TermsPage /> },

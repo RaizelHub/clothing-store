@@ -1,6 +1,7 @@
 import { Link, useNavigate } from "react-router-dom";
-import { User, Heart, LogOut } from "lucide-react";
+import { User, Heart, LogOut, ArrowLeftRight } from "lucide-react";
 import { useUIStore } from "@/store/useUIStore";
+import { useCompareStore } from "@/store/useCompareStore";
 import { Drawer } from "@/components/ui/Drawer";
 import { useLogout, useSession } from "@/hooks/auth";
 import { useWishlist } from "@/hooks/useWishlist";
@@ -19,6 +20,7 @@ export function MobileNav() {
   const close = useUIStore((s) => s.closeMobileNav);
   const { data: me } = useSession();
   const { data: wishlist = [] } = useWishlist();
+  const compareCount = useCompareStore((s) => s.items.length);
   const { data: cart } = useCart();
   const logout = useLogout();
   const navigate = useNavigate();
@@ -71,6 +73,21 @@ export function MobileNav() {
                 </span>
               )}
             </Link>
+            <Link
+              to="/compare"
+              onClick={close}
+              className="flex items-center gap-2 text-xs uppercase tracking-wider text-ink font-medium hover:text-stone-600"
+            >
+              <ArrowLeftRight size={15} strokeWidth={1.5} />
+              <span>Compare</span>
+              {compareCount > 0 && (
+                <span className="rounded-full bg-ink px-1.5 py-0.2 text-[9px] text-paper">
+                  {compareCount}
+                </span>
+              )}
+            </Link>
+          </div>
+          <div className="flex items-center justify-between border-t border-stone-200/70 pt-2">
             <div className="text-[11px] text-stone-400">
               {cart?.item_count ?? 0}{" "}
               {cart?.item_count === 1 ? "item" : "items"} in Bag
