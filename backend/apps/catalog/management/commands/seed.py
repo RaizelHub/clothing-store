@@ -1,8 +1,12 @@
+import os
 from decimal import Decimal
 from datetime import timedelta
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.core.management.base import BaseCommand
+from django.core.management import BaseCommand, CommandError
+from django.core.management.color import no_style
+from django.db import connection
 from django.utils import timezone
 
 from apps.catalog.models import (
@@ -584,6 +588,25 @@ ORDERS = [
         "days_ago": 0,
         "items": [{"product": 4, "color": "Navy", "size": "M", "qty": 1}],
     },
+    {
+        "id": 7,
+        "user": "elena@example.com",
+        "customer_name": "Elena Marino",
+        "status": "processing",
+        "days_ago": 1,
+        "items": [
+            {"product": 3, "color": "Stone", "size": "M", "qty": 1},
+            {"product": 2, "color": "White", "size": "S", "qty": 1},
+        ],
+    },
+    {
+        "id": 8,
+        "user": "elena@example.com",
+        "customer_name": "Elena Marino",
+        "status": "shipped",
+        "days_ago": 4,
+        "items": [{"product": 5, "color": "Black", "size": "M", "qty": 1}],
+    },
 ]
 
 REVIEWS = [
@@ -651,9 +674,20 @@ def iso(days_ago: float) -> "datetime":
 
 
 class Command(BaseCommand):
-    help = "Seeds colors, sizes, categories, products, users, orders, coupons, reviews and settings (mirrors frontend/src/mocks/seed.ts)."
+    help = "Seeds colors, sizes, categories, products, users, orders, coupons, reviews, wishlists and settings."
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--force",
+            action="store_true",
+            help="Required to wipe and re-seed when DEBUG=False (staging/production portfolio DB).",
+        )
 
     def handle(self, *args, **options):
+        if not settings.DEBUG and not options.get("force"):
+            raise CommandError(
+                "Refusing to wipe and re-seed a non-debug database without --force."
+            )
         self._wipe()
         self._settings()
         self._lookups()
@@ -664,7 +698,9 @@ class Command(BaseCommand):
         self._reviews()
         self._collections()
         self._outfits(products)
+        self._wishlists(products)
         self._newsletter()
+        self._reset_sequences()
         self.stdout.write(self.style.SUCCESS("Seed complete."))
 
     def _wipe(self):
@@ -710,9 +746,25 @@ class Command(BaseCommand):
             Category.objects.update_or_create(pk=pk, defaults={"name": name, "slug": slug, "parent": parent})
 
     def _users(self):
+        env_admin_email = (os.environ.get("DEMO_ADMIN_EMAIL") or getattr(settings, "DEMO_ADMIN_EMAIL", "")).strip().lower()
+        env_admin_pw = os.environ.get("DEMO_ADMIN_PASSWORD", "").strip()
         for spec in USERS:
-            user, created = User.objects.update_or_create(
-                email=spec["email"],
+            email = spec["email"]
+            password = spec["password"]
+            if spec.get("is_staff"):
+                if env_admin_email:
+                    email = env_admin_email
+                if env_admin_pw:
+                    password = env_admin_pw
+                elif not settings.DEBUG:
+                    self.stdout.write(
+                        self.style.WARNING(
+                            "Skipping default admin password seed in production (set DEMO_ADMIN_PASSWORD to provision demo admin)."
+                        )
+                    )
+                    continue
+            user, _ = User.objects.update_or_create(
+                email=email,
                 defaults={
                     "first_name": spec["first_name"],
                     "last_name": spec["last_name"],
@@ -721,7 +773,7 @@ class Command(BaseCommand):
                     "email_verified": spec["email_verified"],
                 },
             )
-            user.set_password(spec["password"])
+            user.set_password(password)
             user.save()
             User.objects.filter(pk=user.pk).update(created_at=iso(spec["days_ago"]))
             user.addresses.all().delete()
@@ -797,15 +849,16 @@ class Command(BaseCommand):
             pending_at = iso(spec["days_ago"] + 0.1)
             paid_at = iso(spec["days_ago"] + 0.05)
             timeline = [
-                {"status": "pending", "at": pending_at.isoformat(), "note": None},
-                {"status": "paid", "at": paid_at.isoformat(), "note": "Payment confirmed"},
+                {"status": "pending", "at": pending_at.isoformat(), "note": "Awaiting payment confirmation" if spec["status"] == "pending" else None},
             ]
+            if spec["status"] != "pending":
+                timeline.append({"status": "paid", "at": paid_at.isoformat(), "note": "Payment confirmed"})
+            if spec["status"] in ("processing", "shipped", "delivered"):
+                timeline.append({"status": "processing", "at": iso(max(0, spec["days_ago"] - 0.5)).isoformat(), "note": "Prepared at Manila atelier"})
             if spec["status"] in ("shipped", "delivered"):
-                timeline.append({"status": "processing", "at": iso(spec["days_ago"] - 1).isoformat(), "note": None})
-            if spec["status"] in ("shipped", "delivered"):
-                timeline.append({"status": "shipped", "at": iso(spec["days_ago"] - 3).isoformat(), "note": None})
+                timeline.append({"status": "shipped", "at": iso(max(0, spec["days_ago"] - 2)).isoformat(), "note": "Dispatched with DHL Express"})
             if spec["status"] == "delivered":
-                timeline.append({"status": "delivered", "at": iso(spec["days_ago"] - 6).isoformat(), "note": "Left at door"})
+                timeline.append({"status": "delivered", "at": iso(max(0, spec["days_ago"] - 5)).isoformat(), "note": "Delivered cleanly"})
 
             items = []
             subtotal = Decimal("0.00")
@@ -844,6 +897,8 @@ class Command(BaseCommand):
                 customer_email=user.email if user else "guest@example.com",
                 customer_name="Jonas Ferreira" if (user and user.email == "jonas@example.com") else (spec["customer_name"] if user else "Guest Customer"),
                 status=status,
+                payment_status="pending" if status == "pending" else "paid",
+                payment_provider="mock",
                 subtotal=subtotal,
                 shipping=shipping_c,
                 discount=Decimal("0.00"),
@@ -910,9 +965,51 @@ class Command(BaseCommand):
         )
         coll.products.set(Product.objects.filter(pk__in=[5, 3, 10, 6, 8, 11, 13, 14, 15]))
 
+    def _wishlists(self, products: dict[int, Product]):
+        from apps.orders.models import WishlistItem
+
+        elena = User.objects.filter(email="elena@example.com").first()
+        if not elena:
+            return
+        for pid in (3, 5, 10):
+            prod = products.get(pid)
+            if prod:
+                WishlistItem.objects.get_or_create(user=elena, product=prod)
+
     def _newsletter(self):
         for email in NEWSLETTER:
             NewsletterSubscription.objects.get_or_create(email=email)
+
+    def _reset_sequences(self):
+        if connection.vendor != "postgresql":
+            return
+        from apps.orders.models import Cart, CartItem, WishlistItem
+
+        models_to_reset = [
+            User,
+            Category,
+            Color,
+            Size,
+            Product,
+            ProductVariant,
+            ProductImage,
+            Collection,
+            Outfit,
+            OutfitItem,
+            Review,
+            Cart,
+            CartItem,
+            WishlistItem,
+            Order,
+            OrderItem,
+            Coupon,
+            NewsletterSubscription,
+        ]
+        sql_list = connection.ops.sequence_reset_sql(no_style(), models_to_reset)
+        if sql_list:
+            with connection.cursor() as cursor:
+                for sql in sql_list:
+                    cursor.execute(sql)
 
     def _outfits(self, products: dict[int, Product]):
         # 1. Weekend Neutrals

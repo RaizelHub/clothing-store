@@ -1,58 +1,113 @@
-# Studio Clothing Store
+# Studio — Fashion Commerce Platform
 
-A full-stack clothing storefront with a React + TypeScript frontend and a Django REST Framework backend.
+A full-stack luxury minimalist apparel storefront and operations suite built with **React**, **TypeScript**, **Django REST Framework**, and **PostgreSQL**. Engineered for clean domain modeling, concurrency-safe checkout, modular third-party providers (PayMongo, Cloudinary, Resend/SMTP), and production-grade security.
 
-The current app includes:
+---
 
-- Product catalog, search, filters, collections, product variants, and reviews
-- Cart, wishlist, coupons, shipping quotes, checkout, and order history
-- PayMongo payment gateway integration with secure webhook verification and live PH payment methods (GCash, Maya, GrabPay, Cards, BPI, UnionBank)
-- Cloudinary cloud media storage for product image galleries with responsive presets and local storage fallback
-- Transactional email architecture (Mock, Resend, SMTP) for order confirmations, payment receipts, and dispatch notifications
-- Complete compliance & legal storefront pages (Terms of Service, Privacy Policy under RA 10173, Shipping Policy, Returns & Refund Policy, Customer Care Concierge)
-- Registration, JWT login, profile management, addresses, and password reset demo flows
-- Admin dashboard, products, inventory, orders, customers, collections, discounts, reviews, and store settings
-- A browser-local mock API for frontend-only demos
+## Live Demo
 
+- **Storefront URL**: `https://studio-storefront.example.com` *(placeholder — replace with deployed Vercel / Netlify URL)*
+- **API Health Endpoint**: `https://studio-api.example.com/api/health/` *(placeholder — replace with deployed Render / Railway URL)*
+- **Standalone Frontend Preview**: Supports zero-backend browser mock mode (`VITE_USE_MOCKS=true`) backed by `localStorage`.
 
-## Quick start on Windows
+---
 
-The repository is already configured with a seeded SQLite development database.
+## Main Features
 
-From this folder, run:
+### Customer Storefront
+- **Public Catalog & Discovery**: Collections, New Arrivals, Women's/Men's edits, full-text search overlay, multi-facet filtering (category, color, size, price range, in-stock), and sorting.
+- **Product Detail & Variants**: Responsive color/size variant matrix, live stock counts, fit & care accordions, size guide drawer, and back-in-stock variant email subscriptions.
+- **Product Comparison (`/compare`)**: Side-by-side comparison of up to 4 garments with difference highlighting, "Differences Only" toggle, live rating/pricing/stock rows, and direct variant-validated cart additions.
+- **Persistent Wishlist (`/wishlist`) & Cart**: Guest session persistence (`X-Guest-Session-ID` + `localStorage`), automatic guest-to-account merge upon sign-in or registration, stock-checked Move to Bag, and atomic bulk clear.
+- **Shop the Look (`/looks`)**: Curated multi-item editorial outfits with automated bundle pricing and one-click add-to-bag.
+- **Verified Reviews & Ratings**: Server-verified purchase badges (`find_verifying_order`), 1–5 star distribution histograms, owner review editing/deletion, and staff moderation.
+- **Checkout & Order Tracking**: Atomic inventory locking, server-side coupon/shipping/tax computation, idempotency protection, simulated portfolio checkout or PayMongo hosted checkout with webhook verification, and customer order timeline tracking & self-cancellation.
 
-```powershell
-.\start.ps1
+### Staff Operations Suite (`/admin`)
+- **Executive Dashboard**: Revenue totals (excluding pending, cancelled, unpaid, failed, and refunded orders), 30-day KPIs, order status breakdown, top products, and low-stock/out-of-stock variant alerts.
+- **Management Consoles**: Orders fulfillment & carrier tracking updates, Product & Responsive Gallery editor (Cloudinary or local storage with magic-byte/Pillow validation), Inventory stock adjustments (triggering back-in-stock notifications), Collections, Outfits, Coupons, Review Moderation, Customer CRM, and Store Settings.
+
+---
+
+## Technology Stack
+
+| Layer | Technologies |
+| --- | --- |
+| **Frontend** | React 18, TypeScript 5.6, Vite 5.4, Tailwind CSS 3.4, TanStack Query v5, Zustand 4.5, React Hook Form, Zod, Axios, Lucide Icons |
+| **Backend** | Python 3.11+, Django 5.1.2, Django REST Framework 3.15.2, SimpleJWT 5.3.1, django-cors-headers, django-environ, Gunicorn 23, WhiteNoise 6.7 |
+| **Database** | PostgreSQL (`psycopg[binary] 3.2.3`) for production; SQLite for zero-config local development |
+| **Integrations** | PayMongo Checkout & HMAC Webhooks, Cloudinary Image CDN + Pillow validation, Resend / SMTP / Console / Mock Email providers |
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    Browser["React + TypeScript SPA (Vite / Vercel)"]
+    Mock["Browser Mock Adapter (Optional VITE_USE_MOCKS=true)"]
+    API["Django REST API (Gunicorn + WhiteNoise)"]
+    DB[("PostgreSQL / SQLite")]
+    Pay["PayMongo / Mock Payment Provider"]
+    Media["Cloudinary / Local Media Storage"]
+    Mail["Resend / SMTP / Console / Mock Email"]
+
+    Browser -->|"HTTPS JSON + JWT + X-Guest-Session-ID"| API
+    Browser -.->|"When VITE_USE_MOCKS=true"| Mock
+    API -->|"ORM + select_for_update()"| DB
+    API -->|"Checkout Sessions & HMAC Webhooks"| Pay
+    API -->|"Validated Image Uploads"| Media
+    API -->|"Fail-Safe Transactional Dispatch"| Mail
 ```
 
-Then open <http://127.0.0.1:5173>. Press `Ctrl+C` in the terminal to stop both servers.
+---
 
-The default `frontend/.env` uses the real Django API. To run the entire UI without Django data, use:
+## Database Structure & Relationships
 
-```powershell
-.\start.ps1 -Mocks
+```mermaid
+erDiagram
+    User ||--o{ Address : owns
+    User ||--o| Cart : has
+    User ||--o{ WishlistItem : saves
+    User ||--o{ Order : places
+    User ||--o{ Review : writes
+
+    Category ||--o{ Category : parent
+    Category ||--o{ Product : classifies
+    Product ||--o{ ProductVariant : has
+    Product ||--o{ ProductImage : displays
+    Product ||--o{ Review : receives
+    Color ||--o{ ProductVariant : styles
+    Size ||--o{ ProductVariant : sizes
+
+    Collection }o--o{ Product : curates
+    Outfit ||--o{ OutfitItem : composes
+    Product ||--o{ OutfitItem : included_in
+
+    Cart ||--o{ CartItem : contains
+    ProductVariant ||--o{ CartItem : selected_as
+
+    Order ||--o{ OrderItem : includes
+    Coupon ||--o{ Order : discounts
+    ProductVariant ||--o{ BackInStockSubscription : notifies
 ```
 
-## Demo accounts
+Key integrity constraints:
+- `CartItem`: unique `(cart, variant)` prevents duplicate bag lines.
+- `WishlistItem`: partial unique constraints `(user, product)` and `(owner_key, product)` enforce deduplication for both authenticated and guest wishlists.
+- `Review`: unique `(product, user)` prevents multiple reviews per customer per item; `verified_purchase` is calculated strictly server-side from paid/fulfilled orders.
+- `Order`: unique `idempotency_key` prevents duplicate order creation during network retries.
+- `PaymentWebhookEvent`: unique `event_id` enforces webhook idempotency.
 
-These credentials are development fixtures only:
+---
 
-| Access | Email | Password |
-| --- | --- | --- |
-| Admin | `admin@studio.test` | `admin12345` |
-| Customer | `elena@example.com` | `password123` |
+## Local Installation
 
-Admin screens are available at <http://127.0.0.1:5173/admin> after signing in with the admin account.
+### Prerequisites
+- Python 3.10+
+- Node.js 20+
 
-## First-time setup
-
-Requirements:
-
-- Python 3.10 or newer
-- Node.js 20 or newer
-
-Set up Django:
-
+### 1. Backend Setup
 ```powershell
 cd backend
 python -m venv .venv
@@ -61,148 +116,176 @@ python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 python manage.py migrate
 python manage.py seed
-cd ..
 ```
 
-Set up React:
-
+### 2. Frontend Setup
 ```powershell
-cd frontend
+cd ..\frontend
 npm install
 Copy-Item .env.example .env
-cd ..
 ```
 
-For the real local API, make sure `frontend/.env` contains:
-
-```dotenv
-VITE_USE_MOCKS=false
-```
-
-The backend defaults to SQLite when `DATABASE_URL` is empty. PostgreSQL can be used by setting a PostgreSQL `DATABASE_URL` in `backend/.env`.
-
-## Run each service separately
-
-Backend terminal:
+For full-stack local mode against Django, ensure `frontend/.env` sets `VITE_USE_MOCKS=false`, then start both servers:
 
 ```powershell
+# Terminal 1 (backend)
 cd backend
 .\.venv\Scripts\python.exe manage.py runserver
-```
 
-Frontend terminal:
-
-```powershell
+# Terminal 2 (frontend)
 cd frontend
 npm run dev
 ```
 
-The Vite development server proxies `/api` requests to Django on port 8000.
+Or on Windows run `.\start.ps1` (or `.\start.ps1 -Mocks` for frontend-only mock mode).
 
-## Verification & Quality Assurance
+---
 
-Run the automated test suite and deployment audits:
+## Environment Variables (Placeholders Only)
+
+### Backend (`backend/.env` / Hosting Environment)
+
+| Variable | Description | Example / Placeholder |
+| --- | --- | --- |
+| `DJANGO_SECRET_KEY` | Cryptographic signing key (50+ chars required in prod) | `replace-with-random-secret-key` |
+| `DJANGO_SETTINGS_MODULE` | Settings module (`development` or `production`) | `config.settings.production` |
+| `DJANGO_ALLOWED_HOSTS` | Comma-separated hostnames | `api.your-domain.com` |
+| `DATABASE_URL` | PostgreSQL or SQLite connection URI | `postgres://USER:PASS@HOST:5432/DB?sslmode=require` |
+| `FRONTEND_URL` | Public storefront origin for redirects & email links | `https://your-storefront.vercel.app` |
+| `CORS_ALLOWED_ORIGINS` | Allowed browser origins | `https://your-storefront.vercel.app` |
+| `CSRF_TRUSTED_ORIGINS` | Trusted HTTPS origins for CSRF | `https://your-storefront.vercel.app,https://api.your-domain.com` |
+| `DEMO_MODE` | Protects demo accounts & isolates real customer PII from shared demo admin | `true` |
+| `DEMO_ADMIN_EMAIL` | Staff email created/recognized when seeding demo admin | `admin@your-domain.example` |
+| `DEMO_ADMIN_PASSWORD` | Staff password used only by `manage.py seed` | `set-via-secure-env-var` |
+| `PAYMENTS_PROVIDER` | `mock` (portfolio simulator) or `paymongo` | `mock` |
+| `PAYMONGO_SECRET_KEY` | PayMongo secret API key (if `paymongo`) | `sk_test_...` |
+| `PAYMONGO_WEBHOOK_SECRET` | PayMongo webhook HMAC verification secret | `whsec_...` |
+| `MEDIA_STORAGE_PROVIDER` | `cloudinary` (recommended in prod) or `local` | `cloudinary` |
+| `CLOUDINARY_CLOUD_NAME` | Cloudinary cloud identifier | `your-cloud-name` |
+| `CLOUDINARY_API_KEY` | Cloudinary API key | `your-api-key` |
+| `CLOUDINARY_API_SECRET` | Cloudinary API secret | `your-api-secret` |
+| `EMAIL_PROVIDER` | `mock`, `console`, `resend`, or `smtp` | `console` |
+| `DEFAULT_FROM_EMAIL` | Sender header on transactional emails | `Studio Atelier <no-reply@your-domain.com>` |
+| `RESEND_API_KEY` | Resend API key (when `EMAIL_PROVIDER=resend`) | `re_...` |
+
+### Frontend (`frontend/.env` / Vercel / Netlify)
+
+| Variable | Description | Example / Placeholder |
+| --- | --- | --- |
+| `VITE_USE_MOCKS` | `"false"` for Django API; `"true"` for browser mock DB | `false` |
+| `VITE_API_URL` | Full API base URL ending in `/api` (omit in Vite dev proxy) | `https://api.your-domain.com/api` |
+
+---
+
+## Database Migrations & Safe Seeding
 
 ```powershell
-# Backend automated tests (41 tests covering guest isolation, concurrency, auth, PayMongo, Cloudinary media, and emails):
 cd backend
-.\.venv\Scripts\python.exe manage.py test
+python manage.py migrate --no-input
 
+# Local development seed (wipes & repopulates sample catalog, users, wishlist, and all order statuses):
+python manage.py seed
 
-# Django production settings & security check:
-.\.venv\Scripts\python.exe manage.py check --deploy --settings=config.settings.production
-
-# Frontend type analysis, linting, and optimized production build:
-cd ..\frontend
-npm run lint
-npm run build
+# Production / staging seed (requires explicit --force safety flag and resets PostgreSQL sequences):
+python manage.py seed --force
 ```
 
-## Transactional Email System
+---
 
-Studio features a resilient, multi-provider transactional email system designed for high deliverability and strict operational safety.
+## Demo Account Instructions
 
-### Providers & Configuration
+### Demo Customer Account
+- **Email**: `elena@example.com`
+- **Password**: `password123`
+- **Quick Login**: Click **Fill Elena Demo Credentials** on `/login`.
+- **Included Sample Data**: Saved NYC shipping address, curated wishlist items, and realistic order history spanning `pending`, `processing`, and `delivered` lifecycle stages. Customer role is blocked from `/admin` on both frontend and backend.
 
-Configure the active email backend via `EMAIL_PROVIDER` in `backend/.env`:
+### Demo Admin Account
+- **Provisioning**: Admin credentials are **never shipped in frontend JavaScript**. Set `DEMO_ADMIN_EMAIL` and `DEMO_ADMIN_PASSWORD` in your backend environment before running `manage.py seed --force` (or create a dedicated superuser via `python manage.py createsuperuser`).
+- **Portfolio Safeguards (`DEMO_MODE=true`)**:
+  - Prevents shared demo accounts from having their passwords, emails, or credentials altered.
+  - Scopes the shared demo admin view strictly to seeded/demo customer records so newly registered user data remains isolated.
+  - Blocks destructive `DELETE` calls against catalog products, images, collections, outfits, coupons, and reviews.
 
-| `EMAIL_PROVIDER` | Description | Typical Use Case | Required Variables |
-| --- | --- | --- | --- |
-| `mock` | Stores sent emails in an in-memory outbox (`MockEmailProvider.outbox`) and logs summaries. Default safe mode. | Automated tests, CI/CD, offline development | None |
-| `console` | Pretty-prints full email headers and plaintext body directly to terminal stdout. | Local manual verification without an external mail server | None |
-| `resend` | Dispatches live emails via the Resend HTTP API (`https://api.resend.com/emails`). Lightweight zero-dependency transport. | Staging / Production | `RESEND_API_KEY` |
-| `smtp` / `django` | Dispatches live emails via Django's core SMTP framework. | Production with custom SMTP relays (SendGrid, Mailgun, Amazon SES, Postmark) | `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS` |
+---
 
-#### Environment Variables
+## Production Deployment Guide
 
-```dotenv
-# Transactional Email Provider Selection (mock | console | resend | smtp)
-EMAIL_PROVIDER=mock
-DEFAULT_FROM_EMAIL=Studio Atelier <concierge@studio-atelier.ph>
+### Option A: Free / Low-Cost PaaS Stack (Render / Railway + Vercel / Netlify + Neon / Supabase + Cloudinary)
+1. **Provision PostgreSQL** (Neon, Supabase, or Render Managed Postgres) and copy `DATABASE_URL`.
+2. **Provision Cloudinary** and copy cloud name, API key, and secret (`MEDIA_STORAGE_PROVIDER=cloudinary` ensures uploaded media persists across container restarts).
+3. **Deploy Backend (`backend/`)** to Render or Railway:
+   - Root Directory: `backend`
+   - Build Command: `pip install -r requirements.txt && python manage.py collectstatic --no-input`
+   - Start Command (`Procfile`): `gunicorn config.wsgi:application --bind 0.0.0.0:${PORT:-8000} --workers 3 --log-file -`
+   - Release Command: `python manage.py migrate --no-input`
+   - Set environment variables from `backend/.env.production.example`.
+   - Seed once via platform shell: `python manage.py seed --force`.
+4. **Deploy Frontend (`frontend/`)** to Vercel or Netlify:
+   - Root Directory: `frontend`
+   - Build Command: `npm run build`
+   - Output Directory: `dist`
+   - SPA routing fallback is included via `frontend/vercel.json` and `frontend/public/_redirects`.
+   - Set `VITE_USE_MOCKS=false` and `VITE_API_URL=https://<your-backend-domain>/api`.
+5. **Domain & HTTPS**: Bind custom domains on Vercel/Netlify and Render/Railway (`SECURE_SSL_REDIRECT=true`, `SECURE_HSTS_SECONDS`, and `CSRF_TRUSTED_ORIGINS` are preconfigured in `config/settings/production.py`).
 
-# Resend API Key (when EMAIL_PROVIDER=resend)
-RESEND_API_KEY=
-
-# Standard SMTP relay configuration (when EMAIL_PROVIDER=smtp)
-EMAIL_HOST=smtp.example.com
-EMAIL_PORT=587
-EMAIL_HOST_USER=
-EMAIL_HOST_PASSWORD=
-EMAIL_USE_TLS=true
-EMAIL_USE_SSL=false
-EMAIL_TIMEOUT=10
-```
-
-### Event Triggers & Lifecycle
-
-Emails are strictly triggered by real domain events across the store lifecycle:
-
-1. **Order Confirmation (`build_order_confirmation_email`)**: Triggered immediately upon order creation at checkout. Includes order number, date, line items with variant sizes & colors, pricing breakdown (subtotal, shipping, discount, taxes, total), delivery address, and a direct link to the customer order details page.
-2. **Payment Confirmation (`build_payment_receipt_email`)**: Triggered exclusively upon verified payment clearance (immediate card capture, manual staff audit note in admin, or PayMongo webhook settlement). Never dispatched for pending or failed payments.
-3. **Atelier Preparation (`build_order_processing_email`)**: Triggered when order status transitions to `processing`. Notifies the customer that pieces are undergoing inspection, tailored folding, and dust-resistant packaging.
-4. **Order Dispatched (`build_order_shipped_email`)**: Triggered when status transitions to `shipped`. Contains carrier name, tracking waybill number, transit estimate, and tracking link.
-5. **Order Delivered (`build_order_delivered_email`)**: Triggered when status transitions to `delivered`. Confirms arrival and provides concierge fit guarantee and care advisory.
-6. **Order Cancelled (`build_order_cancelled_email`)**: Triggered when an order is cancelled by the customer or staff. Explains payment release/refund scheduling and stock restoration.
-7. **Password Reset (`build_password_reset_email`)**: Triggered upon requesting password reset, containing a secure reset link with 24-hour expiration.
-8. **Account Verification (`build_account_verification_email`)**: Triggered upon registration or resend verification.
-9. **Concierge Contact Acknowledgement (`build_contact_acknowledgement_email`)**: Triggered when customer submits an inquiry via the concierge contact form.
-
-### Reliability & Idempotency Guarantees
-
-- **Fail-Safe Dispatch (`dispatch_email_safely`)**: Email dispatch calls are completely isolated from database transactions. Provider errors, connection drops, or malformed email syntax will log safe warnings but will **never** roll back an order, abort a checkout submission, or return an uncaught 500 error to the client.
-- **Webhook Idempotency**: Payment webhook retries check order state and webhook event records, preventing duplicate payment receipt emails.
-- **Recipient Validation**: All recipient addresses are syntax-checked prior to transmission. Missing or invalid emails are skipped cleanly with structured audit logs.
-- **Credential Hygiene**: Sensitive secrets, credentials, and passwords are strictly excluded from email payloads and logs.
-
-### Testing Emails Locally
-
-1. **Terminal Inspection (Console Mode)**:
-   Set `EMAIL_PROVIDER=console` in `backend/.env`. Place an order or update an order's status in admin; the complete email layout and body will print directly in your backend console.
-2. **Automated Unit Testing**:
-   Run the dedicated email test suite:
-   ```powershell
-   cd backend
-   .\.venv\Scripts\python.exe manage.py test apps.orders.tests_emails
-   ```
-
-## Production & Container Deployment
-
-### Docker Compose
-Run the entire production stack (PostgreSQL + Django API + Nginx SPA) with:
-
+### Option B: Docker Compose (Local Staging)
 ```powershell
+$env:DJANGO_SECRET_KEY = "replace-with-50-char-cryptographic-secret-key"
 docker compose up -d --build
 ```
 
-### PaaS Deployment (Render / Railway / Heroku)
-- **Backend**: Uses `backend/Procfile` with Gunicorn and automatic `release: python manage.py migrate --no-input`.
-- **Static files**: Handled natively by WhiteNoise with compressed manifest storage (`collectstatic`).
-- **Frontend**: Served with Nginx or static hosting (Vercel / Cloudflare Pages) with SPA routing fallback.
+---
 
-Useful URLs:
+## Testing Instructions
 
-- Storefront: <http://127.0.0.1:5173>
-- API health: <http://127.0.0.1:8000/api/health/>
-- Django admin: <http://127.0.0.1:8000/admin/>
+```powershell
+# 1. Full Django backend test suite (accounts, catalog, orders, payments, emails, reviews, wishlist, back-in-stock)
+cd backend
+.\.venv\Scripts\python.exe manage.py test
 
-Do not use the included secret key, SQLite database, fixture passwords, or simulated payment/email flows in production.
+# 2. Django production configuration deployment check
+$env:DJANGO_SECRET_KEY = "test-prod-secret-key-with-sufficient-length-over-32-chars"
+$env:DJANGO_ALLOWED_HOSTS = "api.example.com"
+.\.venv\Scripts\python.exe manage.py check --deploy --settings=config.settings.production
+
+# 3. Frontend lint, TypeScript check, Vite production build, and feature test scripts
+cd ..\frontend
+npm run lint
+npm run build
+node test_compare.mjs
+node test_wishlist.mjs
+node test_reviews.mjs
+node test_back_in_stock.mjs
+node test_dashboard.mjs
+```
+
+---
+
+## Security Considerations
+
+- **No Client-Exposed Admin Secrets**: Admin login credentials are removed from frontend source; staff authorization is enforced server-side (`_require_staff`) on every `/api/admin/*` view.
+- **No Production Token Leaks**: Verification and password-reset tokens expire after 1 hour (`check_demo_token`) and are never returned in JSON responses when `DEBUG=False`.
+- **Server-Authoritative Checkout & Payments**: Totals, coupons, shipping, and taxes are computed strictly on the server under `transaction.atomic()` + `select_for_update()`. Clients cannot override `PAYMENTS_PROVIDER=paymongo` to `"mock"`.
+- **Rate Limiting & XSS/Upload Hygiene**: DRF throttling limits auth, contact, checkout, and general endpoints (`THROTTLE_*_RATE`); contact form HTML emails escape user inputs; image uploads verify leading magic bytes and Pillow image decoding (rejecting SVGs, scripts, and decompression bombs).
+- **Portfolio Simulation Transparency**: When `PAYMENTS_PROVIDER=mock`, checkout and order confirmation explicitly disclose that payments are simulated and no real card charge occurred.
+
+---
+
+## Screenshots
+
+| Home Editorial Hero | Product Detail & Variants | Cart Drawer |
+| --- | --- | --- |
+| ![Home Hero](img/01_home_hero.png) | ![Product Detail](img/05_product_detail.png) | ![Cart Drawer](img/06_cart_drawer.png) |
+
+| Checkout Flow | Admin Analytics Dashboard | Admin Order Fulfillment |
+| --- | --- | --- |
+| ![Checkout Payment](img/08_checkout_payment.png) | ![Admin Dashboard](img/11_admin_dashboard.png) | ![Admin Orders](img/14_admin_orders.png) |
+
+---
+
+## GitHub Repository Information
+
+- **Repository**: `https://github.com/<your-username>/studio-commerce-platform` *(replace with your repository URL)*
+- **Branch Strategy**: `main` (production-ready portfolio branch)
+- **License**: Portfolio & Demonstration Project

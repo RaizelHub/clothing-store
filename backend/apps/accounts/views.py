@@ -1,14 +1,17 @@
 import re
 
+from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
 from rest_framework import status
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import AuthenticationFailed, NotFound, PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import Address, check_demo_token, demo_token
+from apps.core.demo_guard import guard_demo_account_mutation
+from apps.core.throttles import AuthRateThrottle
 from apps.core.emails import (
     dispatch_email_safely,
     build_password_reset_email,
@@ -43,6 +46,7 @@ def _me_or_401(request):
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@throttle_classes([AuthRateThrottle])
 def register(request):
     ser = RegisterSerializer(data=request.data)
     ser.is_valid(raise_exception=True)
@@ -61,13 +65,15 @@ def register(request):
     data = {
         **_issue_tokens(user),
         "user": UserSerializer(user).data,
-        "demo_verification_token": v_token,
     }
+    if settings.DEBUG:
+        data["demo_verification_token"] = v_token
     return Response(data, status=status.HTTP_201_CREATED)
 
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@throttle_classes([AuthRateThrottle])
 def login(request):
     ser = LoginSerializer(data=request.data)
     ser.is_valid(raise_exception=True)
@@ -103,6 +109,7 @@ def profile(request):
     ser.is_valid(raise_exception=True)
     email = ser.validated_data.get("email", user.email).lower()
     if email != user.email:
+        guard_demo_account_mutation(user, "change the email address")
         if not EMAIL_RE.match(email):
             raise ValidationError({"email": ["Enter a valid email address."]})
         if User.objects.filter(email=email).exclude(pk=user.pk).exists():
@@ -118,6 +125,7 @@ def profile(request):
 @api_view(["POST"])
 def change_password(request):
     user = _me_or_401(request)
+    guard_demo_account_mutation(user, "change the password")
     ser = ChangePasswordSerializer(data=request.data)
     ser.is_valid(raise_exception=True)
     if not user.check_password(ser.validated_data["current_password"]):
@@ -129,33 +137,40 @@ def change_password(request):
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@throttle_classes([AuthRateThrottle])
 def request_password_reset(request):
-    email = str(request.data.get("email", "")).lower()
+    email = str(request.data.get("email", "")).strip().lower()
+    generic_msg = "If an account with that email exists, a reset link has been sent."
     user = User.objects.filter(email=email).first()
     if not user:
-        return Response({"detail": "If an account with that email exists, a reset link has been sent."})
+        return Response({"detail": generic_msg})
+    guard_demo_account_mutation(user, "reset the password")
     token = demo_token("mreset", user.pk)
     dispatch_email_safely(build_password_reset_email(user, token))
-    return Response(
-        {
-            "detail": "Password reset email sent.",
-            "demo_reset_token": token,
-            "demo_email": email,
-        }
-    )
+    if settings.DEBUG:
+        return Response(
+            {
+                "detail": "Password reset email sent.",
+                "demo_reset_token": token,
+                "demo_email": email,
+            }
+        )
+    return Response({"detail": generic_msg})
 
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@throttle_classes([AuthRateThrottle])
 def confirm_password_reset(request):
     ser = ConfirmResetSerializer(data=request.data)
     ser.is_valid(raise_exception=True)
     uid = check_demo_token("mreset", ser.validated_data["token"])
     if uid is None:
-        raise ValidationError({"token": ["Invalid token."]})
+        raise ValidationError({"token": ["Invalid or expired token."]})
     user = User.objects.filter(pk=uid).first()
     if not user:
-        raise ValidationError({"token": ["Invalid token."]})
+        raise ValidationError({"token": ["Invalid or expired token."]})
+    guard_demo_account_mutation(user, "reset the password")
     user.set_password(ser.validated_data["new_password"])
     user.save(update_fields=["password"])
     return Response(status=status.HTTP_204_NO_CONTENT)
@@ -163,13 +178,14 @@ def confirm_password_reset(request):
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@throttle_classes([AuthRateThrottle])
 def verify_email(request):
     uid = check_demo_token("mverify", str(request.data.get("token", "")))
     if uid is None:
-        raise ValidationError({"token": ["Invalid verification token."]})
+        raise ValidationError({"token": ["Invalid or expired verification token."]})
     user = User.objects.filter(pk=uid).first()
     if not user:
-        raise ValidationError({"token": ["Invalid verification token."]})
+        raise ValidationError({"token": ["Invalid or expired verification token."]})
     if not user.email_verified:
         user.email_verified = True
         user.save(update_fields=["email_verified"])
@@ -178,16 +194,20 @@ def verify_email(request):
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@throttle_classes([AuthRateThrottle])
 def resend_verification(request):
-    email = str(request.data.get("email", "")).lower()
+    email = str(request.data.get("email", "")).strip().lower()
+    generic_msg = "If an account with that email exists, a verification email has been sent."
     user = User.objects.filter(email=email).first()
     if not user:
-        return Response({"detail": "If an account with that email exists, a verification email has been sent."})
+        return Response({"detail": generic_msg})
     if user.email_verified:
         return Response({"detail": "Email already verified."})
     token = demo_token("mverify", user.pk)
     dispatch_email_safely(build_account_verification_email(user, token))
-    return Response({"demo_verification_token": token, "demo_email": email})
+    if settings.DEBUG:
+        return Response({"detail": generic_msg, "demo_verification_token": token, "demo_email": email})
+    return Response({"detail": generic_msg})
 
 
 # --- Addresses ---------------------------------------------------------------

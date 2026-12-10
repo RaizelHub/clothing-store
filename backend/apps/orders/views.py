@@ -11,7 +11,7 @@ from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from rest_framework import status
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import AuthenticationFailed, NotFound, PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -19,6 +19,13 @@ from rest_framework.response import Response
 from apps.accounts.serializers import AddressSerializer, UserSerializer
 from apps.catalog.models import Product, ProductVariant, StoreSettings
 from apps.common.money import cents_to_str, from_cents, to_cents
+from apps.core.demo_guard import (
+    filter_demo_admin_customers,
+    filter_demo_admin_orders,
+    guard_demo_admin_destructive,
+    is_demo_admin,
+)
+from apps.core.throttles import CheckoutRateThrottle
 from apps.core.emails import (
     dispatch_email_safely,
     build_order_confirmation_email,
@@ -490,6 +497,7 @@ def _address_from_payload(payload: dict) -> dict:
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@throttle_classes([CheckoutRateThrottle])
 @transaction.atomic
 def place_order(request):
     body = request.data
@@ -513,10 +521,10 @@ def place_order(request):
         if existing_order:
             return Response(OrderSerializer(existing_order).data, status=status.HTTP_200_OK)
 
-    # Environment-based provider selection (PayMongo isolated behind configuration)
+    # Server configuration strictly controls the active payment provider.
+    # Never permit clients to downgrade a live/sandbox PayMongo deployment to "mock".
     env_provider = getattr(settings, "PAYMENTS_PROVIDER", "mock").strip().lower()
-    requested_provider = str(payment.get("provider", "")).strip().lower()
-    if env_provider == "paymongo" and requested_provider != "mock":
+    if env_provider == "paymongo":
         provider_name = "paymongo"
     else:
         provider_name = "mock"
@@ -524,11 +532,11 @@ def place_order(request):
     card_number = str(payment.get("number", "")).replace(" ", "")
     last4 = card_number[-4:] if len(card_number) >= 4 else "4242"
 
-    # In mock mode or if test card is directly submitted, simulate decline scenarios
-    if provider_name == "mock" or (requested_provider != "paymongo" and card_number):
+    # Simulate declines only when the server itself is configured in mock payment mode.
+    if provider_name == "mock":
         if card_number == "4242424242424444":
             return Response({"detail": "Your card was declined. Try 4242 4242 4242 4242."}, status=status.HTTP_402_PAYMENT_REQUIRED)
-        if last4 and int(last4[-1]) % 5 == 0:
+        if last4 and last4[-1].isdigit() and int(last4[-1]) % 5 == 0:
             return Response({"detail": "Your card was declined."}, status=status.HTTP_402_PAYMENT_REQUIRED)
 
     cart = _cart(request)
@@ -892,6 +900,8 @@ def admin_stats(request):
 def admin_orders_view(request):
     _require_staff(request)
     qs = Order.objects.prefetch_related("items").all()
+    if is_demo_admin(request.user):
+        qs = filter_demo_admin_orders(qs)
     s = request.query_params.get("status")
     if s and s != "all":
         qs = qs.filter(status=s)
@@ -915,7 +925,10 @@ VALID_ORDER_TRANSITIONS = {
 @api_view(["GET", "PATCH"])
 def admin_order_detail(request, order_number):
     _require_staff(request)
-    order = Order.objects.filter(order_number=order_number).prefetch_related("items").first()
+    qs = Order.objects.filter(order_number=order_number).prefetch_related("items")
+    if is_demo_admin(request.user):
+        qs = filter_demo_admin_orders(qs)
+    order = qs.first()
     if not order:
         raise NotFound("Not found.")
     if request.method == "PATCH":
@@ -993,9 +1006,11 @@ def admin_customer_list(request):
     from django.contrib.auth import get_user_model
 
     paid_statuses = [Order.STATUS_PAID, Order.STATUS_PROCESSING, Order.STATUS_SHIPPED, Order.STATUS_DELIVERED]
+    customer_qs = get_user_model().objects.filter(is_staff=False)
+    if is_demo_admin(request.user):
+        customer_qs = filter_demo_admin_customers(customer_qs)
     users = (
-        get_user_model()
-        .objects.filter(is_staff=False)
+        customer_qs
         .annotate(
             order_count=Count("orders", filter=Q(orders__status__in=paid_statuses), distinct=True),
             total_spent=Coalesce(
@@ -1021,7 +1036,10 @@ def admin_customer_detail(request, pk):
     _require_staff(request)
     from django.contrib.auth import get_user_model
 
-    u = get_user_model().objects.filter(pk=pk, is_staff=False).prefetch_related("addresses").first()
+    customer_qs = get_user_model().objects.filter(pk=pk, is_staff=False).prefetch_related("addresses")
+    if is_demo_admin(request.user):
+        customer_qs = filter_demo_admin_customers(customer_qs)
+    u = customer_qs.first()
     if not u:
         raise NotFound("Not found.")
     paid_statuses = [Order.STATUS_PAID, Order.STATUS_PROCESSING, Order.STATUS_SHIPPED, Order.STATUS_DELIVERED]
@@ -1063,6 +1081,7 @@ def admin_coupon_detail(request, pk):
     if not coupon:
         raise NotFound("Not found.")
     if request.method == "DELETE":
+        guard_demo_admin_destructive(request.user, "coupon")
         coupon.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
     if request.method == "PATCH":

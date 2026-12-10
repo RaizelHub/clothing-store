@@ -68,27 +68,26 @@ export function LoginPage() {
         <p className="mt-1 text-xs text-stone-500">Access your saved pieces and order records.</p>
       </div>
 
-      {/* Quick Demo Login selector */}
-      <div className="mb-6 border border-stone-200/90 bg-stone-50/60 p-3.5">
+      {/* Safe Portfolio Demo Customer Login */}
+      <div className="mb-6 border border-stone-200/90 bg-stone-50/60 p-4 space-y-2.5">
         <p className="text-center text-[10px] font-medium uppercase tracking-widest text-stone-500 font-mono">
-          Demo Accounts
+          Portfolio Demo Customer
         </p>
-        <div className="mt-2.5 flex flex-wrap gap-2 justify-center font-mono">
+        <p className="text-center text-[11px] text-stone-600 leading-relaxed">
+          Sign in as sample client <span className="font-mono text-ink">elena@example.com</span> to explore saved wishlist items, addresses, and order tracking across all fulfillment stages.
+        </p>
+        <div className="flex flex-wrap gap-2 justify-center font-mono">
           <button
             type="button"
             onClick={() => fillDemo("elena@example.com", "password123")}
-            className="border border-stone-300 bg-paper px-3 py-1.5 text-[11px] text-ink transition-colors hover:border-ink hover:bg-stone-100"
+            className="border border-stone-300 bg-paper px-3.5 py-1.5 text-[11px] text-ink transition-colors hover:border-ink hover:bg-stone-100"
           >
-            Elena (Customer)
-          </button>
-          <button
-            type="button"
-            onClick={() => fillDemo("admin@studio.test", "admin12345")}
-            className="border border-stone-300 bg-paper px-3 py-1.5 text-[11px] text-ink transition-colors hover:border-ink hover:bg-stone-100"
-          >
-            Admin (Staff)
+            Fill Elena Demo Credentials
           </button>
         </div>
+        <p className="text-center text-[10px] text-stone-400">
+          Demo customer has no admin privileges. Staff accounts are provisioned server-side.
+        </p>
       </div>
 
       <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>

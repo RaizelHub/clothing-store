@@ -2,13 +2,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Check, CreditCard, Lock, ShieldCheck, Truck } from "lucide-react";
 import { cardSchema, couponSchema, shippingSchema, type CardInput, type CouponInput, type ShippingInput } from "@/lib/validation";
 import { useCart, useShippingQuote, useUpdateCartItem } from "@/hooks/useCart";
 import { useSession } from "@/hooks/auth";
+import { getHealth } from "@/api/health";
 import { placeOrder } from "@/api/orders";
 import { validateCoupon } from "@/api/cart";
+import { useMocks } from "@/mocks/adapter";
 import { Button } from "@/components/ui/Button";
 import { Field, Input, Checkbox } from "@/components/ui/fields";
 import { EmptyState, Notice, QuantityStepper, Skeleton } from "@/components/ui/misc";
@@ -26,11 +28,21 @@ export function CheckoutPage() {
   const { data: cart, isLoading, isError, refetch: refetchCart, isFetching: isFetchingCart } = useCart();
   const { data: quote } = useShippingQuote();
   const { data: me } = useSession();
+  const { data: health } = useQuery({ queryKey: ["health"], queryFn: getHealth, staleTime: 60 * 1000 });
   const updateItem = useUpdateCartItem();
+
+  const activeServerProvider = (health?.payments_provider ?? (useMocks ? "mock" : "mock")).toLowerCase();
+  const isPaymongoConfigured = activeServerProvider === "paymongo";
 
   const [searchParams] = useSearchParams();
   const [step, setStep] = useState<Step>("contact");
-  const [paymentMethod, setPaymentMethod] = useState<"paymongo" | "mock">("paymongo");
+  const [paymentMethod, setPaymentMethod] = useState<"paymongo" | "mock">(
+    isPaymongoConfigured ? "paymongo" : "mock",
+  );
+
+  useEffect(() => {
+    setPaymentMethod(isPaymongoConfigured ? "paymongo" : "mock");
+  }, [isPaymongoConfigured]);
   const [guestEmail, setGuestEmail] = useState("");
   const [guestEmailTouched, setGuestEmailTouched] = useState(false);
   const guestEmailValid = useMemo(() => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(guestEmail.trim()), [guestEmail]);
@@ -349,57 +361,66 @@ export function CheckoutPage() {
 
             {/* Payment Method Selector */}
             <div className="mt-6 max-w-2xl space-y-4">
+              {!isPaymongoConfigured && (
+                <Notice tone="info">
+                  Portfolio Demonstration Mode — Payments are simulated on the server. Do not enter real card numbers; no real payment will be charged or stored.
+                </Notice>
+              )}
               <h3 className="text-xs uppercase tracking-widest text-stone-500">Payment method</h3>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPaymentMethod("paymongo");
-                    setServerError(null);
-                  }}
-                  className={cn(
-                    "flex flex-col justify-between border p-5 text-left transition-colors",
-                    paymentMethod === "paymongo" ? "border-ink bg-paper" : "border-stone-200 hover:border-stone-400"
-                  )}
-                >
-                  <div>
-                    <span className="flex items-center justify-between">
-                      <span className="text-sm font-medium">PayMongo Checkout</span>
-                      <ShieldCheck size={16} className="text-stone-400" />
-                    </span>
-                    <span className="mt-1 block text-xs text-stone-500">GCash, Maya, Cards, GrabPay</span>
-                  </div>
-                  <span className="mt-4 flex flex-wrap gap-1.5">
-                    {["Cards", "GCash", "Maya"].map((tag) => (
-                      <span key={tag} className="border border-stone-200 bg-stone-50 px-2 py-0.5 text-[10px] uppercase tracking-wider text-stone-600">
-                        {tag}
+                {isPaymongoConfigured ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaymentMethod("paymongo");
+                      setServerError(null);
+                    }}
+                    className={cn(
+                      "flex flex-col justify-between border p-5 text-left transition-colors sm:col-span-2",
+                      paymentMethod === "paymongo" ? "border-ink bg-paper" : "border-stone-200 hover:border-stone-400"
+                    )}
+                  >
+                    <div>
+                      <span className="flex items-center justify-between">
+                        <span className="text-sm font-medium">PayMongo Checkout</span>
+                        <ShieldCheck size={16} className="text-stone-400" />
                       </span>
-                    ))}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPaymentMethod("mock");
-                    setServerError(null);
-                  }}
-                  className={cn(
-                    "flex flex-col justify-between border p-5 text-left transition-colors",
-                    paymentMethod === "mock" ? "border-ink bg-paper" : "border-stone-200 hover:border-stone-400"
-                  )}
-                >
-                  <div>
-                    <span className="flex items-center justify-between">
-                      <span className="text-sm font-medium">Test / Mock Payment</span>
-                      <CreditCard size={16} className="text-stone-400" />
+                      <span className="mt-1 block text-xs text-stone-500">GCash, Maya, Cards, GrabPay</span>
+                    </div>
+                    <span className="mt-4 flex flex-wrap gap-1.5">
+                      {["Cards", "GCash", "Maya"].map((tag) => (
+                        <span key={tag} className="border border-stone-200 bg-stone-50 px-2 py-0.5 text-[10px] uppercase tracking-wider text-stone-600">
+                          {tag}
+                        </span>
+                      ))}
                     </span>
-                    <span className="mt-1 block text-xs text-stone-500">Direct simulator for local development</span>
-                  </div>
-                  <span className="mt-4 inline-block border border-stone-200 bg-stone-50 px-2 py-0.5 text-[10px] uppercase tracking-wider text-stone-600">
-                    Test Mode
-                  </span>
-                </button>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaymentMethod("mock");
+                      setServerError(null);
+                    }}
+                    className={cn(
+                      "flex flex-col justify-between border p-5 text-left transition-colors sm:col-span-2",
+                      paymentMethod === "mock" ? "border-ink bg-paper" : "border-stone-200 hover:border-stone-400"
+                    )}
+                  >
+                    <div>
+                      <span className="flex items-center justify-between">
+                        <span className="text-sm font-medium">Simulated Portfolio Payment</span>
+                        <CreditCard size={16} className="text-stone-400" />
+                      </span>
+                      <span className="mt-1 block text-xs text-stone-500">
+                        Test card simulator (no live payment gateway charge)
+                      </span>
+                    </div>
+                    <span className="mt-4 inline-block border border-stone-200 bg-stone-50 px-2 py-0.5 text-[10px] uppercase tracking-wider text-stone-600">
+                      Simulation Only
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
 

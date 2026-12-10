@@ -17,6 +17,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from apps.common.money import from_cents, placeholder_image
+from apps.core.demo_guard import guard_demo_admin_destructive
 from apps.orders.models import CartItem
 
 from .media_storage import (
@@ -366,6 +367,7 @@ def review_detail(request, pk):
         raise PermissionDenied("You can only modify your own reviews.")
 
     if request.method == "DELETE":
+        guard_demo_admin_destructive(request.user, "review")
         review.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -653,6 +655,7 @@ def admin_product_detail(request, pk):
     if request.method == "GET":
         return Response(ProductDetailSerializer(product).data)
     if request.method == "DELETE":
+        guard_demo_admin_destructive(request.user, "product")
         managed_assets = [
             (img.storage_provider, img.public_id)
             for img in product.images.all()
@@ -821,6 +824,7 @@ def admin_product_image_detail(request, product_id, image_id):
         raise NotFound("Image not found for this product.")
 
     if request.method == "DELETE":
+        guard_demo_admin_destructive(request.user, "product image")
         old_provider = img.storage_provider
         old_public_id = img.public_id
         was_primary = img.is_primary
@@ -1219,6 +1223,7 @@ def admin_collection_detail(request, pk):
     if request.method == "GET":
         return Response(CollectionSerializer(coll).data)
     if request.method == "DELETE":
+        guard_demo_admin_destructive(request.user, "collection")
         coll.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
     data = request.data
@@ -1256,6 +1261,7 @@ def admin_review_detail(request, pk):
     if not review:
         raise NotFound("Not found.")
     if request.method == "DELETE":
+        guard_demo_admin_destructive(request.user, "review")
         review.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
     s = request.data.get("status")
@@ -1511,6 +1517,7 @@ def admin_outfit_detail(request, pk):
         return Response(OutfitDetailSerializer(outfit).data)
 
     if request.method == "DELETE":
+        guard_demo_admin_destructive(request.user, "outfit")
         outfit.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 

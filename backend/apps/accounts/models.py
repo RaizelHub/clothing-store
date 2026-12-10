@@ -1,5 +1,6 @@
 import hmac
 import secrets
+import time
 
 from django.conf import settings
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
@@ -72,28 +73,38 @@ class Address(models.Model):
         return f"{self.recipient} — {self.line1}, {self.city}"
 
 
-# --- Demo email tokens ------------------------------------------------------
-# No mailer yet (Phase 9). "Emails" are simulated the same way as the frontend
-# mock: endpoints that would send email return a demo token the UI surfaces as
-# a clickable banner link. Tokens encode the user id and are signed so a
-# forged token won't work — deterministic, no storage, no expiry (demo only).
+# --- Signed verification / reset tokens -------------------------------------
+# Tokens encode user id + issued timestamp and are signed with HMAC-SHA256.
+# Valid for 1 hour by default; never exposed in API responses when DEBUG=False.
 
 def demo_token(kind: str, user_id: int) -> str:
-    """mverify.{uid}.{sig} / mreset.{uid}.{sig} — same format as the mock."""
-    sig = hmac.new(settings.SECRET_KEY.encode(), str(user_id).encode(), "sha256").hexdigest()[:12]
-    return f"{kind}.{user_id}.{sig}"
+    """mverify.{uid}.{ts_hex}.{sig} / mreset.{uid}.{ts_hex}.{sig}"""
+    ts_hex = format(int(time.time()), "x")
+    payload = f"{kind}.{user_id}.{ts_hex}"
+    sig = hmac.new(settings.SECRET_KEY.encode(), payload.encode(), "sha256").hexdigest()[:16]
+    return f"{payload}.{sig}"
 
 
-def check_demo_token(kind: str, token: str) -> int | None:
+def check_demo_token(kind: str, token: str, max_age_seconds: int = 3600) -> int | None:
     prefix = f"{kind}."
     if not token or not token.startswith(prefix):
         return None
     parts = token.split(".")
-    if len(parts) != 3:
+    if len(parts) != 4:
         return None
-    _, raw_uid, sig = parts
+    _, raw_uid, ts_hex, sig = parts
     if not raw_uid.isdigit():
         return None
-    if not secrets.compare_digest(sig, demo_token(kind, int(raw_uid)).split(".")[2]):
+    try:
+        issued_at = int(ts_hex, 16)
+    except ValueError:
+        return None
+    age = time.time() - issued_at
+    if age < -60 or age > max_age_seconds:
+        return None
+    expected_sig = hmac.new(
+        settings.SECRET_KEY.encode(), f"{kind}.{raw_uid}.{ts_hex}".encode(), "sha256"
+    ).hexdigest()[:16]
+    if not secrets.compare_digest(sig, expected_sig):
         return None
     return int(raw_uid)

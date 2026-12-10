@@ -886,7 +886,15 @@ const routes: MockRoute[] = [
   {
     method: "get",
     pattern: /^\/health\/?$/,
-    handler: ({ db }) => ok(200, { status: "ok", service: db.settings.store_name }),
+    handler: ({ db }) =>
+      ok(200, {
+        status: "ok",
+        service: db.settings.store_name,
+        database: "ok",
+        payments_provider: "mock",
+        media_provider: "mock",
+        demo_mode: true,
+      }),
   },
 
   // --- auth ---

@@ -7,7 +7,8 @@ import { useAuthStore } from "@/store/useAuthStore";
 // In production, VITE_API_URL points straight at the deployed Django API.
 // With VITE_USE_MOCKS (default on, no backend yet), requests are served by
 // the mock adapter that implements the same DRF contract.
-const baseURL = import.meta.env.VITE_API_URL ?? "/api";
+const rawBaseUrl = (import.meta.env.VITE_API_URL ?? "").trim();
+const baseURL = rawBaseUrl ? rawBaseUrl.replace(/\/+$/, "") : "/api";
 
 export const apiClient = axios.create({
   baseURL,

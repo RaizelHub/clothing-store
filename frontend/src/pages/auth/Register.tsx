@@ -39,7 +39,12 @@ export function RegisterPage() {
             onSettled: () => {
               mergeWishlist.mutate(undefined, {
                 onSettled: () =>
-                  navigate("/verify-email", { state: { token: result.demo_verification_token } }),
+                  navigate("/verify-email", {
+                    state: {
+                      token: result.demo_verification_token,
+                      pendingEmail: values.email,
+                    },
+                  }),
               });
             },
           });

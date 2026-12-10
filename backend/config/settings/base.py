@@ -128,6 +128,17 @@ REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": (
         "rest_framework.renderers.JSONRenderer",
     ),
+    "DEFAULT_THROTTLE_CLASSES": (
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+    ),
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": env("THROTTLE_ANON_RATE", default="120/min"),
+        "user": env("THROTTLE_USER_RATE", default="300/min"),
+        "auth": env("THROTTLE_AUTH_RATE", default="20/min"),
+        "contact": env("THROTTLE_CONTACT_RATE", default="10/min"),
+        "checkout": env("THROTTLE_CHECKOUT_RATE", default="30/min"),
+    },
 }
 
 # JWT: 15-minute access tokens, 7-day refresh. Access expiry exercises the
@@ -158,6 +169,14 @@ CLOUDINARY_API_SECRET = env("CLOUDINARY_API_SECRET", default="")
 CLOUDINARY_SECURE = env.bool("CLOUDINARY_SECURE", default=True)
 CLOUDINARY_UPLOAD_FOLDER = env("CLOUDINARY_UPLOAD_FOLDER", default="studio/products")
 MEDIA_MAX_UPLOAD_SIZE_MB = env.int("MEDIA_MAX_UPLOAD_SIZE_MB", default=8)
+
+# --- Portfolio Demo Safety --------------------------------------------------
+DEMO_MODE = env.bool("DEMO_MODE", default=False)
+DEMO_ADMIN_EMAIL = env("DEMO_ADMIN_EMAIL", default="admin@studio.test")
+DEMO_PROTECTED_EMAILS = env.list(
+    "DEMO_PROTECTED_EMAILS",
+    default=["elena@example.com", "jonas@example.com", "sasha@example.com", "admin@studio.test"],
+)
 
 # --- Transactional Emails (Mock / Console / Resend / SMTP) ----------------
 EMAIL_PROVIDER = env("EMAIL_PROVIDER", default="mock")

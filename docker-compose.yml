@@ -7,7 +7,7 @@ services:
     environment:
       POSTGRES_DB: studio_db
       POSTGRES_USER: studio_user
-      POSTGRES_PASSWORD: studio_password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-studio_local_password}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
@@ -28,10 +28,13 @@ services:
         condition: service_healthy
     environment:
       DJANGO_SETTINGS_MODULE: config.settings.production
-      DJANGO_SECRET_KEY: production-insecure-docker-demo-secret-key-replace-in-real-prod
-      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,backend
-      DATABASE_URL: postgres://studio_user:studio_password@db:5432/studio_db
-      CORS_ALLOWED_ORIGINS: http://localhost:80,http://127.0.0.1:80,http://localhost:5173
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set a strong DJANGO_SECRET_KEY in your shell or .env before starting docker compose}
+      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,backend}
+      DATABASE_URL: postgres://studio_user:${POSTGRES_PASSWORD:-studio_local_password}@db:5432/studio_db
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:80,http://127.0.0.1:80,http://localhost:5173}
+      CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-http://localhost:80,http://127.0.0.1:80,http://localhost:5173}
+      PAYMENTS_PROVIDER: ${PAYMENTS_PROVIDER:-mock}
+      DEMO_MODE: ${DEMO_MODE:-true}
       PORT: 8000
     ports:
       - "8000:8000"

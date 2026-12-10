@@ -44,6 +44,8 @@ export function CheckoutSuccessPage() {
   const isPaid = currentStatus === "paid" || currentStatus === "processing" || currentStatus === "shipped" || currentStatus === "delivered";
   const isFailed = currentStatus === "failed" || currentStatus === "expired";
   const isCancelled = currentStatus === "cancelled";
+  const activeProvider = statusData?.payment_provider || initialOrder?.payment_provider || "";
+  const isSimulated = activeProvider === "mock";
 
   return (
     <section className="container-editorial py-20 md:py-28">
@@ -66,9 +68,14 @@ export function CheckoutSuccessPage() {
         {/* Heading & Subtitle */}
         {isPaid ? (
           <>
-            <h1 className="mt-8 font-display text-4xl">Order confirmed</h1>
+            <h1 className="mt-8 font-display text-4xl">
+              {isSimulated ? "Demo order placed" : "Order confirmed"}
+            </h1>
             <p className="mt-3 text-sm text-stone-500">
-              Order {orderNumber} placed {formatDateTime(createdAt)}. A confirmation email is on its way
+              Order {orderNumber} placed {formatDateTime(createdAt)}.{" "}
+              {isSimulated
+                ? "This order used simulated portfolio payment — no real financial transaction or card charge occurred."
+                : "A confirmation email is on its way"}
               {me ? "" : " (guest orders aren't linked to an account — keep the number handy)"}.
             </p>
           </>

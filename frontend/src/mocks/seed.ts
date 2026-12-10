@@ -871,8 +871,8 @@ export function seedDB(): {
   ];
   const admin: DBUser = {
     id: 1,
-    email: "admin@studio.test",
-    password: "admin12345",
+    email: import.meta.env.VITE_MOCK_ADMIN_EMAIL || "staff-mock@local.invalid",
+    password: import.meta.env.VITE_MOCK_ADMIN_PASSWORD || Math.random().toString(36).slice(2),
     first_name: "Studio",
     last_name: "Admin",
     role: "admin",
@@ -914,21 +914,23 @@ export function seedDB(): {
     const taxC = Math.round((subtotalC + shippingC) * 0.08);
     const totalC = subtotalC + shippingC + taxC;
     const baseTimeline: DBOrder["timeline"] = [
-      { status: "pending", at: iso(daysAgo + 0.1), note: null },
-      { status: "paid", at: iso(daysAgo + 0.05), note: "Payment confirmed" },
+      { status: "pending", at: iso(daysAgo + 0.1), note: status === "pending" ? "Awaiting payment confirmation" : null },
     ];
-    if (status === "shipped" || status === "delivered") {
-      baseTimeline.push({ status: "processing", at: iso(daysAgo - 1), note: null });
+    if (status !== "pending") {
+      baseTimeline.push({ status: "paid", at: iso(daysAgo + 0.05), note: "Payment confirmed" });
+    }
+    if (status === "processing" || status === "shipped" || status === "delivered") {
+      baseTimeline.push({ status: "processing", at: iso(Math.max(0, daysAgo - 0.5)), note: "Prepared at Manila atelier" });
     }
     if (status === "shipped" || status === "delivered") {
       baseTimeline.push({
         status: "shipped",
-        at: iso(daysAgo - 3),
-        note: null,
+        at: iso(Math.max(0, daysAgo - 2)),
+        note: "Dispatched with DHL Express",
       });
     }
     if (status === "delivered") {
-      baseTimeline.push({ status: "delivered", at: iso(daysAgo - 6), note: "Left at door" });
+      baseTimeline.push({ status: "delivered", at: iso(Math.max(0, daysAgo - 5)), note: "Delivered cleanly" });
     }
     return {
       id,
@@ -995,6 +997,13 @@ export function seedDB(): {
     ]),
     mkOrder(6, 2, "Elena Marino", "pending", 0, [
       { productId: 4, colorName: "Navy", sizeName: "M", qty: 1 },
+    ]),
+    mkOrder(7, 2, "Elena Marino", "processing", 1, [
+      { productId: 3, colorName: "Stone", sizeName: "M", qty: 1 },
+      { productId: 2, colorName: "White", sizeName: "S", qty: 1 },
+    ]),
+    mkOrder(8, 2, "Elena Marino", "shipped", 4, [
+      { productId: 5, colorName: "Black", sizeName: "M", qty: 1 },
     ])
   );
 
@@ -1307,7 +1316,7 @@ export function seedDB(): {
     products,
     users: [admin, ...customers],
     carts: {} as Record<string, DBCartItem[]>,
-    wishes: {} as Record<string, Array<number | DBWishItem>>,
+    wishes: { "2": [3, 5, 10] } as Record<string, Array<number | DBWishItem>>,
     orders,
     coupons,
     reviews,

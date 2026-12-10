@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { verifyEmail } from "@/api/auth";
 import { getApiErrorMessage } from "@/lib/errors";
 import { AuthLayout } from "./AuthLayout";
@@ -8,15 +8,24 @@ import { Notice } from "@/components/ui/misc";
 
 export function VerifyEmailPage() {
   const location = useLocation();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const token = (location.state as { token?: string } | null)?.token;
-  const [status, setStatus] = useState<"verifying" | "verified" | "error">(token ? "verifying" : "error");
+  const stateData = location.state as { token?: string; pendingEmail?: string } | null;
+  const token = searchParams.get("token") ?? stateData?.token;
+  const pendingEmail = stateData?.pendingEmail;
+  const [status, setStatus] = useState<"verifying" | "verified" | "pending" | "error">(
+    token ? "verifying" : pendingEmail ? "pending" : "error",
+  );
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!token) {
-      setStatus("error");
-      setError("No verification token found. If you clicked a link from a simulated email it should contain one.");
+      if (pendingEmail) {
+        setStatus("pending");
+      } else {
+        setStatus("error");
+        setError("No verification token found. Open the link from your verification email or request a new one from your account page.");
+      }
       return;
     }
     let cancelled = false;
@@ -33,13 +42,23 @@ export function VerifyEmailPage() {
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, pendingEmail]);
 
   return (
     <AuthLayout>
       <h1 className="text-center font-display text-2xl">Email verification</h1>
       <div className="mt-8 space-y-5">
         {status === "verifying" && <p className="text-center text-sm text-stone-500">Verifying your email…</p>}
+        {status === "pending" && (
+          <>
+            <Notice tone="info">
+              We sent a verification link to <span className="font-medium text-ink">{pendingEmail}</span>. Please check your inbox and open the link to verify your account.
+            </Notice>
+            <Button fullWidth size="lg" onClick={() => navigate("/account")}>
+              Continue to account
+            </Button>
+          </>
+        )}
         {status === "verified" && (
           <>
             <Notice tone="success">Email verified — welcome in.</Notice>
