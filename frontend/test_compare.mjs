@@ -141,6 +141,17 @@ try {
     headers: { "X-Guest-Session-ID": "compare-test-guest" },
   });
   assert.strictEqual(cartAdd.status, 201);
+  for (const quantity of [1.5, true]) {
+    await assert.rejects(
+      mockAdapter({
+        method: "post",
+        url: "/cart/items/",
+        data: { variant_id: inStockVar.id, quantity },
+        headers: { "X-Guest-Session-ID": "compare-test-guest" },
+      }),
+      (error) => error.response?.status === 400 && Boolean(error.response.data.quantity),
+    );
+  }
   assert.strictEqual(cartAdd.data.item_count, 1);
 
   let oosRejected = false;

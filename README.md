@@ -104,8 +104,7 @@ Key integrity constraints:
 ## Local Installation
 
 ### Prerequisites
-- Python 3.10+
-- Node.js 20+
+- Python 3.11 and Node.js 24 match CI.
 
 ### 1. Backend Setup
 ```powershell
@@ -113,7 +112,8 @@ cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-Copy-Item .env.example .env
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+# Confirm DATABASE_URL points to local SQLite before migrating or seeding.
 python manage.py migrate
 python manage.py seed
 ```
@@ -121,8 +121,8 @@ python manage.py seed
 ### 2. Frontend Setup
 ```powershell
 cd ..\frontend
-npm install
-Copy-Item .env.example .env
+npm ci
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
 For full-stack local mode against Django, ensure `frontend/.env` sets `VITE_USE_MOCKS=false`, then start both servers:
@@ -237,27 +237,62 @@ docker compose up -d --build
 
 ---
 
-## Testing Instructions
+## Testing and continuous integration
+
+Run each block from the repository root in a fresh PowerShell window after local setup. Close the window afterward to discard the test settings.
+
+### Frontend
 
 ```powershell
-# 1. Full Django backend test suite (accounts, catalog, orders, payments, emails, reviews, wishlist, back-in-stock)
-cd backend
-.\.venv\Scripts\python.exe manage.py test
-
-# 2. Django production configuration deployment check
-$env:DJANGO_SECRET_KEY = "test-prod-secret-key-with-sufficient-length-over-32-chars"
-$env:DJANGO_ALLOWED_HOSTS = "api.example.com"
-.\.venv\Scripts\python.exe manage.py check --deploy --settings=config.settings.production
-
-# 3. Frontend lint, TypeScript check, Vite production build, and feature test scripts
-cd ..\frontend
+cd frontend
+$env:VITE_USE_MOCKS = "true"
 npm run lint
+npm run typecheck
+npm test
 npm run build
-node test_compare.mjs
-node test_wishlist.mjs
-node test_reviews.mjs
-node test_back_in_stock.mjs
-node test_dashboard.mjs
+```
+
+`npm test` runs every top-level `test_*.mjs` script serially using Node’s test runner. These scripts check source contracts and exercise the Vite mock storefront. They need no live API or browser. The build also checks the TypeScript project references.
+
+### Backend
+
+CI needs no `.env` file or repository secrets. Django requires a signing key. Generate a temporary one and set the following overrides so local database and provider settings cannot select live services.
+
+```powershell
+cd backend
+.\.venv\Scripts\Activate.ps1
+$env:DJANGO_SETTINGS_MODULE = "config.settings.development"
+$env:DJANGO_SECRET_KEY = python -c "import secrets; print(secrets.token_urlsafe(48))"
+$env:DATABASE_URL = "sqlite:///:memory:"
+$env:DEMO_MODE = "False"
+$env:EMAIL_PROVIDER = "mock"
+$env:PAYMENTS_PROVIDER = "mock"
+$env:MEDIA_STORAGE_PROVIDER = "local"
+python manage.py check
+python manage.py makemigrations --check --dry-run
+python manage.py test
+```
+
+Django creates and discards its own test data. SQLite does not exercise PostgreSQL row locks or concurrent checkout behavior. No database server or seed step is needed.
+
+### GitHub Actions
+
+[CI](.github/workflows/ci.yml) runs independent frontend and backend jobs on pushes and pull requests. Each Ubuntu job has read-only repository access and a 15-minute limit. The jobs install with `npm ci` and `python -m pip install -r requirements.txt` respectively, then run the checks above. A failed command fails its job. Nothing is deployed.
+
+### Troubleshooting
+
+- If `npm ci` reports mismatched dependencies, check the Node version and reconcile `package.json` with `package-lock.json` using `npm install` in `frontend`. Review both files and retry `npm ci`.
+- If a frontend assertion fails, run the named file directly, such as `node test_size_guide.mjs`. Check the component and related tests for conflicting assumptions.
+- If Django reports missing settings, activate the virtual environment and run the entire backend block in the same shell.
+- If migration checks fail, run `python manage.py makemigrations` locally with the test settings, review the generated files and rerun the checks.
+
+### Optional production settings check
+
+In the same backend test shell, run the deployment checks against the temporary settings.
+
+```powershell
+$env:DJANGO_ALLOWED_HOSTS = "api.example.com"
+python manage.py check --deploy --settings=config.settings.production
 ```
 
 ---

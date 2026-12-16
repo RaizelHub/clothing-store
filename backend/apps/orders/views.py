@@ -158,6 +158,18 @@ def _require_staff(request):
 # --- Cart -----------------------------------------------------------------------
 
 
+def _cart_quantity(value):
+    try:
+        if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+            raise ValueError
+        quantity = int(value)
+        if quantity < 1:
+            raise ValueError
+        return quantity
+    except (TypeError, ValueError):
+        raise ValidationError({"quantity": ["Quantity must be a positive integer."]})
+
+
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def cart_view(request):
@@ -176,13 +188,7 @@ def cart_add_item(request):
     if variant.stock <= 0:
         raise ValidationError({"variant_id": ["This size is currently out of stock."]})
 
-    raw_qty = request.data.get("quantity", 1)
-    try:
-        quantity = int(raw_qty)
-        if quantity <= 0:
-            raise ValueError()
-    except (TypeError, ValueError):
-        raise ValidationError({"quantity": ["Quantity must be a positive integer."]})
+    quantity = _cart_quantity(request.data.get("quantity", 1))
 
     cart = _cart(request)
     item = cart.items.filter(variant=variant).first()
@@ -220,13 +226,7 @@ def cart_item_detail(request, pk):
         item.delete()
         return Response(_cart_data(cart))
 
-    raw_qty = request.data.get("quantity")
-    try:
-        quantity = int(raw_qty)
-        if quantity < 1:
-            raise ValueError()
-    except (TypeError, ValueError):
-        raise ValidationError({"quantity": ["Quantity must be a positive integer of at least 1."]})
+    quantity = _cart_quantity(request.data.get("quantity"))
 
     if quantity > item.variant.stock:
         if item.variant.stock <= 0:
@@ -404,13 +404,7 @@ def wishlist_move_to_cart(request, product_id):
     if variant.stock <= 0:
         raise ValidationError({"variant_id": ["Selected variant is currently out of stock."]})
 
-    raw_qty = request.data.get("quantity", 1)
-    try:
-        quantity = int(raw_qty)
-        if quantity <= 0:
-            raise ValueError()
-    except (TypeError, ValueError):
-        raise ValidationError({"quantity": ["Quantity must be a positive integer."]})
+    quantity = _cart_quantity(request.data.get("quantity", 1))
 
     cart = _cart(request)
     cart_item = cart.items.filter(variant=variant).first()

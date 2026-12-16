@@ -76,11 +76,13 @@ const variantPickerComponent = fs.readFileSync(path.join(__dirname, "src/compone
 assert(variantPickerComponent.includes("onOpenSizeGuide"), "VariantPicker must accept onOpenSizeGuide");
 assert(variantPickerComponent.includes("Ruler"), "VariantPicker must include Ruler icon trigger");
 assert(variantPickerComponent.includes("Sold Out"), "VariantPicker must display Sold Out titles / aria labels");
-assert(variantPickerComponent.includes("disabled={inSelection && out}"), "VariantPicker must disable out-of-stock sizes");
+assert(variantPickerComponent.includes("const missingVariant = inSelection && !matched;"));
+assert(variantPickerComponent.includes("disabled={missingVariant}"), "Only missing sizes should be disabled so sold-out sizes can join the waitlist");
 console.log("✔ VariantPicker size selection UX verified");
 
 // 5. Verify ProductDetail.tsx integration
 const pdpComponent = fs.readFileSync(path.join(__dirname, "src/pages/ProductDetail.tsx"), "utf-8");
+assert.match(pdpComponent, /disabled=\{[^}]*selectedVariant && selectedVariant\.stock === 0/, "Sold-out sizes must disable Add to Bag");
 assert(pdpComponent.includes("onOpenSizeGuide={() => setSizeGuideOpen(true)}"), "PDP must connect Size Guide to VariantPicker");
 assert(pdpComponent.includes("product.fit"), "PDP must expose product fit note");
 assert(pdpComponent.includes("categorySlug={product.category_slug}"), "PDP must pass category slug to SizeGuide");

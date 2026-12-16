@@ -121,6 +121,27 @@ class CartInventoryValidationTests(APITestCase):
         )
         self.assertEqual(res_str.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_invalid_json_quantities_leave_cart_and_wishlist_unchanged(self):
+        item = CartItem.objects.create(
+            cart=Cart.objects.create(user=self.customer), variant=self.v_navy_s, quantity=2
+        )
+        product_id = self.product.id
+        self.client.post("/api/wishlist/", {"product_id": product_id}, format="json")
+        for method, url in (
+            (self.client.post, "/api/cart/items/"),
+            (self.client.patch, f"/api/cart/items/{item.id}/"),
+            (self.client.post, f"/api/wishlist/{product_id}/move-to-cart/"),
+        ):
+            for quantity in (1.5, True):
+                with self.subTest(url=url, quantity=quantity):
+                    data = {"variant_id": self.v_navy_s.id, "quantity": quantity}
+                    response = method(url, data, format="json")
+                    self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                    self.assertIn("quantity", response.data)
+                    item.refresh_from_db()
+                    self.assertEqual(item.quantity, 2)
+                    self.assertTrue(self.customer.wishlist.filter(product_id=product_id).exists())
+
     def test_add_quantity_exceeding_stock_fails(self):
         """Initial add request exceeding available stock is rejected."""
         res = self.client.post(

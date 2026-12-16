@@ -114,6 +114,14 @@ function fail(status: number, data: unknown): never {
   throw err;
 }
 
+function cartQuantity(value: unknown): number {
+  const qty = typeof value === "string" ? Number(value) : value;
+  if (typeof qty !== "number" || !Number.isInteger(qty) || qty < 1) {
+    fail(400, errField("quantity", "Quantity must be a positive integer."));
+  }
+  return qty;
+}
+
 function errField(field: string, message: string): Record<string, string[]> {
   return { [field]: [message] };
 }
@@ -1408,8 +1416,7 @@ const routes: MockRoute[] = [
       const v = db.products.flatMap((p) => p.variants).find((vv) => vv.id === Number(body.variant_id));
       if (!v) fail(400, errField("variant_id", "Variant not found."));
       if (v.stock <= 0) fail(400, errField("variant_id", "This size is currently out of stock."));
-      const qty = Number(body.quantity ?? 1);
-      if (isNaN(qty) || qty < 1) fail(400, errField("quantity", "Quantity must be a positive integer."));
+      const qty = cartQuantity(body.quantity === undefined ? 1 : body.quantity);
       const key = String(ownerKey(me, headers));
       const cart = db.carts[key] ?? [];
       const existing = cart.find((i) => i.variant_id === v.id);
@@ -1442,10 +1449,7 @@ const routes: MockRoute[] = [
       if (!item) fail(404, { detail: "Not found." });
       const v = db.products.flatMap((p) => p.variants).find((vv) => vv.id === item.variant_id);
       if (!v) fail(400, { detail: "Variant not found." });
-      const qty = Number(body.quantity);
-      if (isNaN(qty) || qty < 1) {
-        fail(400, errField("quantity", "Quantity must be a positive integer of at least 1."));
-      }
+      const qty = cartQuantity(body.quantity);
       if (qty > v.stock) {
         if (v.stock <= 0) {
           fail(400, errField("quantity", "This piece is now out of stock."));
@@ -1622,10 +1626,7 @@ const routes: MockRoute[] = [
       if (v.stock <= 0) {
         fail(400, errField("variant_id", "This size is currently out of stock."));
       }
-      const qty = Number(body.quantity ?? 1);
-      if (!Number.isInteger(qty) || qty < 1) {
-        fail(400, errField("quantity", "Quantity must be a positive integer."));
-      }
+      const qty = cartQuantity(body.quantity === undefined ? 1 : body.quantity);
 
       const cart = db.carts[key] ?? [];
       const existing = cart.find((i) => i.variant_id === v.id);
