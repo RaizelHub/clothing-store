@@ -650,7 +650,7 @@ def build_password_reset_email(user, reset_url_or_token: str) -> EmailMessage:
     if reset_url_or_token.startswith("http"):
         reset_link = reset_url_or_token
     else:
-        reset_link = f"{frontend_url}/reset-password?token={reset_url_or_token}&email={user.email}"
+        reset_link = f"{frontend_url}/reset-password#token={reset_url_or_token}"
 
     content = f"""
     <div class="badge" style="background-color:#fefce8;border-color:#fef08a;color:#854d0e;">Security Notice</div>
@@ -664,7 +664,7 @@ def build_password_reset_email(user, reset_url_or_token: str) -> EmailMessage:
       </a>
     </div>
 
-    <p style="font-size:12px;color:#78716c;margin-top:20px;">If you did not request this password change, no action is required and your account remains completely secure. This link expires in 24 hours.</p>
+    <p style="font-size:12px;color:#78716c;margin-top:20px;">If you did not request this password change, you can ignore this message. This link expires in one hour.</p>
     """
 
     plain_text = f"""STUDIO ATELIER — PASSWORD RESET
@@ -697,7 +697,7 @@ def build_account_verification_email(user, verify_url_or_token: str) -> EmailMes
     if verify_url_or_token.startswith("http"):
         verify_link = verify_url_or_token
     else:
-        verify_link = f"{frontend_url}/verify-email?token={verify_url_or_token}&email={user.email}"
+        verify_link = f"{frontend_url}/verify-email#token={verify_url_or_token}"
 
     content = f"""
     <div class="badge">Welcome to Studio</div>

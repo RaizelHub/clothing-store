@@ -40,7 +40,7 @@ export function ForgotPasswordPage() {
             <Notice tone="info">
               <p className="text-xs text-ink/70">Demo mode — no email service configured. Use the link below instead:</p>
               <Link
-                to={`/reset-password?token=${sent.demo_reset_token}`}
+                to={`/reset-password#token=${encodeURIComponent(sent.demo_reset_token)}`}
                 className="mt-2 inline-block text-sm text-ink underline underline-offset-4"
               >
                 Open reset link →

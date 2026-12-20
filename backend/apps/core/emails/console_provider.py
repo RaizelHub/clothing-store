@@ -8,7 +8,7 @@ logger = logging.getLogger("studio.emails")
 class ConsoleEmailProvider(BaseEmailProvider):
     """
     Console email provider for safe local development.
-    Prints clear, formatted email details to stdout and application logs without sending.
+    Prints email previews without sending or displaying authentication links.
     """
     name = "console"
 
@@ -16,6 +16,9 @@ class ConsoleEmailProvider(BaseEmailProvider):
         msg_id = f"console_mail_{uuid.uuid4().hex[:12]}"
         separator = "=" * 60
         sub_sep = "-" * 60
+        body = message.text_body
+        if message.metadata.get("type") in {"password_reset", "account_verification"}:
+            body = "[Authentication email body omitted]"
         output = (
             f"\n{separator}\n"
             f"[STUDIO CONSOLE EMAIL DISPATCH] ID: {msg_id}\n"
@@ -23,7 +26,7 @@ class ConsoleEmailProvider(BaseEmailProvider):
             f"FROM:    {message.from_email or 'Default Studio Atelier'}\n"
             f"SUBJECT: {message.subject}\n"
             f"{sub_sep}\n"
-            f"{message.text_body}\n"
+            f"{body}\n"
             f"{separator}\n"
         )
         print(output)

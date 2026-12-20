@@ -1,7 +1,3 @@
-import hmac
-import secrets
-import time
-
 from django.conf import settings
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.db import models
@@ -71,40 +67,3 @@ class Address(models.Model):
 
     def __str__(self):
         return f"{self.recipient} — {self.line1}, {self.city}"
-
-
-# --- Signed verification / reset tokens -------------------------------------
-# Tokens encode user id + issued timestamp and are signed with HMAC-SHA256.
-# Valid for 1 hour by default; never exposed in API responses when DEBUG=False.
-
-def demo_token(kind: str, user_id: int) -> str:
-    """mverify.{uid}.{ts_hex}.{sig} / mreset.{uid}.{ts_hex}.{sig}"""
-    ts_hex = format(int(time.time()), "x")
-    payload = f"{kind}.{user_id}.{ts_hex}"
-    sig = hmac.new(settings.SECRET_KEY.encode(), payload.encode(), "sha256").hexdigest()[:16]
-    return f"{payload}.{sig}"
-
-
-def check_demo_token(kind: str, token: str, max_age_seconds: int = 3600) -> int | None:
-    prefix = f"{kind}."
-    if not token or not token.startswith(prefix):
-        return None
-    parts = token.split(".")
-    if len(parts) != 4:
-        return None
-    _, raw_uid, ts_hex, sig = parts
-    if not raw_uid.isdigit():
-        return None
-    try:
-        issued_at = int(ts_hex, 16)
-    except ValueError:
-        return None
-    age = time.time() - issued_at
-    if age < -60 or age > max_age_seconds:
-        return None
-    expected_sig = hmac.new(
-        settings.SECRET_KEY.encode(), f"{kind}.{raw_uid}.{ts_hex}".encode(), "sha256"
-    ).hexdigest()[:16]
-    if not secrets.compare_digest(sig, expected_sig):
-        return None
-    return int(raw_uid)

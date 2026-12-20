@@ -11,7 +11,7 @@ export function VerifyEmailPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const stateData = location.state as { token?: string; pendingEmail?: string } | null;
-  const token = searchParams.get("token") ?? stateData?.token;
+  const token = new URLSearchParams(location.hash.slice(1)).get("token") ?? searchParams.get("token") ?? stateData?.token;
   const pendingEmail = stateData?.pendingEmail;
   const [status, setStatus] = useState<"verifying" | "verified" | "pending" | "error">(
     token ? "verifying" : pendingEmail ? "pending" : "error",

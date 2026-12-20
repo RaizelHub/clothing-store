@@ -333,6 +333,25 @@ class TransactionalEmailTests(TestCase):
         self.assertTrue(result.success)
         self.assertEqual(result.provider, "console")
 
+    def test_console_provider_omits_authentication_links(self):
+        console = ConsoleEmailProvider()
+        link_token = "dummy-authentication-link"
+        for build_email in (build_password_reset_email, build_account_verification_email):
+            with self.subTest(builder=build_email.__name__), patch("builtins.print") as output:
+                result = console.send(build_email(self.customer, link_token))
+                self.assertTrue(result.success)
+                self.assertNotIn(link_token, str(output.call_args_list))
+
+    def test_authentication_emails_keep_tokens_out_of_request_urls(self):
+        for build_email, route in (
+            (build_password_reset_email, "reset-password"),
+            (build_account_verification_email, "verify-email"),
+        ):
+            with self.subTest(route=route):
+                message = build_email(self.customer, "fixture-token")
+                self.assertNotIn("?token=", message.text_body)
+                self.assertIn(f"/{route}#token=fixture-token", message.text_body)
+
     def test_account_password_reset_and_verification_emails(self):
         """Account auth actions trigger password reset and verification emails."""
         # 1. Password reset

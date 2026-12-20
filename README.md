@@ -300,7 +300,7 @@ python manage.py check --deploy --settings=config.settings.production
 ## Security Considerations
 
 - **No Client-Exposed Admin Secrets**: Admin login credentials are removed from frontend source; staff authorization is enforced server-side (`_require_staff`) on every `/api/admin/*` view.
-- **No Production Token Leaks**: Verification and password-reset tokens expire after 1 hour (`check_demo_token`) and are never returned in JSON responses when `DEBUG=False`.
+- Verification and password-reset links expire after one hour. The API returns development-only links when `DEBUG=True`. See [SECURITY.md](SECURITY.md) for deployment requirements and known limitations.
 - **Server-Authoritative Checkout & Payments**: Totals, coupons, shipping, and taxes are computed strictly on the server under `transaction.atomic()` + `select_for_update()`. Clients cannot override `PAYMENTS_PROVIDER=paymongo` to `"mock"`.
 - **Rate Limiting & XSS/Upload Hygiene**: DRF throttling limits auth, contact, checkout, and general endpoints (`THROTTLE_*_RATE`); contact form HTML emails escape user inputs; image uploads verify leading magic bytes and Pillow image decoding (rejecting SVGs, scripts, and decompression bombs).
 - **Portfolio Simulation Transparency**: When `PAYMENTS_PROVIDER=mock`, checkout and order confirmation explicitly disclose that payments are simulated and no real card charge occurred.

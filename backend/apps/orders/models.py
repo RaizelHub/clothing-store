@@ -112,6 +112,7 @@ class Order(models.Model):
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="orders"
     )
     customer_email = models.EmailField(blank=True)
+    guest_session_key = models.CharField(max_length=62, blank=True)
     customer_name = models.CharField(max_length=160, blank=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_PENDING)
 

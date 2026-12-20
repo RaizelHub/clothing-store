@@ -9,6 +9,7 @@ from django.db.models import Count, DecimalField, F, Q, Sum
 from django.db.models.functions import Coalesce
 from django.http import JsonResponse
 from django.utils import timezone
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
@@ -489,6 +490,19 @@ def _address_from_payload(payload: dict) -> dict:
     return {k: str(payload.get(k, "")) for k in keys}
 
 
+def _owns_checkout_order(request, order):
+    if order.user_id is not None:
+        return request.user.is_authenticated and request.user.pk == order.user_id
+    return bool(order.guest_session_key) and _guest_key_from_request(request) == order.guest_session_key
+
+
+def _checkout_replay(request, idempotency_key):
+    order = Order.objects.filter(idempotency_key=idempotency_key).prefetch_related("items").first()
+    if order and not _owns_checkout_order(request, order):
+        raise ValidationError({"detail": "This checkout request could not be reused."})
+    return order
+
+
 @api_view(["POST"])
 @permission_classes([AllowAny])
 @throttle_classes([CheckoutRateThrottle])
@@ -507,11 +521,7 @@ def place_order(request):
 
     # Fast-path idempotency replay: if order already exists with this key, return it immediately
     if idempotency_key:
-        existing_order = (
-            Order.objects.filter(idempotency_key=idempotency_key)
-            .prefetch_related("items")
-            .first()
-        )
+        existing_order = _checkout_replay(request, idempotency_key)
         if existing_order:
             return Response(OrderSerializer(existing_order).data, status=status.HTTP_200_OK)
 
@@ -541,11 +551,7 @@ def place_order(request):
 
     # Re-check idempotency key under cart lock (in case concurrent thread finished while waiting)
     if idempotency_key:
-        existing_order = (
-            Order.objects.filter(idempotency_key=idempotency_key)
-            .prefetch_related("items")
-            .first()
-        )
+        existing_order = _checkout_replay(request, idempotency_key)
         if existing_order:
             return Response(OrderSerializer(existing_order).data, status=status.HTTP_200_OK)
 
@@ -575,7 +581,7 @@ def place_order(request):
     tax_c = round((subtotal_c - discount_c + shipping_c) * settings_obj.tax_rate)
     total_c = max(0, subtotal_c - discount_c) + shipping_c + tax_c
 
-    user, _ = _owner(request)
+    user, guest_key = _owner(request)
     shipping_address = _address_from_payload(body.get("shipping_address") or {})
     billing_same = bool(body.get("billing_same_as_shipping", True))
     billing_address = shipping_address if billing_same else _address_from_payload(body.get("billing_address") or {})
@@ -605,36 +611,34 @@ def place_order(request):
         initial_timeline.append({"status": "paid", "at": now.isoformat(), "note": "Payment confirmed"})
 
     try:
-        order = Order.objects.create(
-            order_number=_next_order_number(),
-            user=user,
-            customer_email=customer_email,
-            customer_name=customer_name,
-            status=initial_status,
-            payment_status=initial_payment_status,
-            payment_provider=provider_name,
-            subtotal=from_cents(subtotal_c),
-            shipping=from_cents(shipping_c),
-            discount=from_cents(discount_c),
-            tax=from_cents(tax_c),
-            total=from_cents(total_c),
-            coupon=Coupon.objects.filter(code__iexact=coupon["code"]).first() if coupon and coupon["valid"] else None,
-            shipping_address=shipping_address,
-            billing_address=billing_address,
-            billing_same_as_shipping=billing_same,
-            shipping_method=str(body.get("shipping_method", "standard")),
-            payment_method=payment_method_label,
-            timeline=initial_timeline,
-            is_stock_deducted=True,
-            idempotency_key=idempotency_key,
-        )
+        with transaction.atomic():
+            order = Order.objects.create(
+                order_number=_next_order_number(),
+                user=user,
+                guest_session_key=guest_key if guest_key and guest_key != "guest:default" else "",
+                customer_email=customer_email,
+                customer_name=customer_name,
+                status=initial_status,
+                payment_status=initial_payment_status,
+                payment_provider=provider_name,
+                subtotal=from_cents(subtotal_c),
+                shipping=from_cents(shipping_c),
+                discount=from_cents(discount_c),
+                tax=from_cents(tax_c),
+                total=from_cents(total_c),
+                coupon=Coupon.objects.filter(code__iexact=coupon["code"]).first() if coupon and coupon["valid"] else None,
+                shipping_address=shipping_address,
+                billing_address=billing_address,
+                billing_same_as_shipping=billing_same,
+                shipping_method=str(body.get("shipping_method", "standard")),
+                payment_method=payment_method_label,
+                timeline=initial_timeline,
+                is_stock_deducted=True,
+                idempotency_key=idempotency_key,
+            )
     except IntegrityError:
         if idempotency_key:
-            existing_order = (
-                Order.objects.filter(idempotency_key=idempotency_key)
-                .prefetch_related("items")
-                .first()
-            )
+            existing_order = _checkout_replay(request, idempotency_key)
             if existing_order:
                 return Response(OrderSerializer(existing_order).data, status=status.HTTP_200_OK)
         raise ValidationError({"detail": "A duplicate order submission was detected. Please check your orders."})
@@ -1094,10 +1098,11 @@ def admin_coupon_detail(request, pk):
 
 @api_view(["GET"])
 @permission_classes([AllowAny])
+@never_cache
 def order_status_view(request, order_number):
-    """Public status endpoint for polling or returning from PayMongo checkout."""
+    """Order-owner status endpoint for polling or returning from PayMongo checkout."""
     order = Order.objects.filter(order_number=order_number).prefetch_related("items").first()
-    if not order:
+    if not order or not _owns_checkout_order(request, order):
         raise NotFound("Not found.")
     return Response(
         {

@@ -140,13 +140,33 @@ class PayMongoAndPaymentIntegrationTests(APITestCase):
                 "shipping_method": "standard",
                 "payment": {"provider": "paymongo"},
             }
-            res = self.client.post("/api/checkout/place-order/", payload, format="json", HTTP_X_GUEST_SESSION_ID=session)
+            res = self.client.post(
+                "/api/checkout/place-order/", payload, format="json",
+                HTTP_X_GUEST_SESSION_ID=session, HTTP_IDEMPOTENCY_KEY="guest-checkout-fixture",
+            )
             self.assertEqual(res.status_code, status.HTTP_201_CREATED)
             self.assertEqual(res.data["status"], "pending")
             self.assertEqual(res.data["payment_status"], "pending")
             self.assertEqual(res.data["payment_provider"], "paymongo")
             self.assertEqual(res.data["payment_reference"], "cs_test_session_999")
             self.assertEqual(res.data["checkout_url"], "https://checkout.paymongo.com/cs_test_session_999")
+            self.assertNotIn("guest_session_key", res.data)
+
+            status_url = f"/api/orders/{res.data['order_number']}/status/"
+            for other_headers in ({}, {"HTTP_X_GUEST_SESSION_ID": "other-guest"}):
+                self.assertEqual(self.client.get(status_url, **other_headers).status_code, status.HTTP_404_NOT_FOUND)
+            order_status = self.client.get(status_url, HTTP_X_GUEST_SESSION_ID=session)
+            self.assertEqual(order_status.status_code, status.HTTP_200_OK)
+            self.assertEqual(order_status.data["payment_status"], "pending")
+            self.assertIn("no-store", order_status["Cache-Control"])
+            self.assertNotIn("customer_email", order_status.data)
+            for guest, expected_status in ((session, status.HTTP_200_OK), ("other-guest", status.HTTP_400_BAD_REQUEST)):
+                retry = self.client.post(
+                    "/api/checkout/place-order/", payload, format="json",
+                    HTTP_X_GUEST_SESSION_ID=guest, HTTP_IDEMPOTENCY_KEY="guest-checkout-fixture",
+                )
+                self.assertEqual(retry.status_code, expected_status)
+            self.assertEqual(mock_urlopen.call_count, 1)
 
             # Stock must be reserved
             self.variant.refresh_from_db()
@@ -510,9 +530,7 @@ class PayMongoAndPaymentIntegrationTests(APITestCase):
         self.assertEqual(order.status, Order.STATUS_PAID)
         self.assertTrue(any("admin@studio.test" in entry.get("note", "") for entry in order.timeline))
 
-    # 12. Public order status endpoint
-    def test_public_order_status_endpoint(self):
-        """Public order status endpoint exposes payment status and items without exposing sensitive data."""
+    def test_legacy_guest_order_requires_a_verified_ownership_path(self):
         order = Order.objects.create(
             order_number="ST-STATUS-1",
             status=Order.STATUS_PENDING,
@@ -525,9 +543,5 @@ class PayMongoAndPaymentIntegrationTests(APITestCase):
             total=Decimal("66.96"),
         )
         res = self.client.get(f"/api/orders/{order.order_number}/status/")
-        self.assertEqual(res.status_code, status.HTTP_200_OK)
-        self.assertEqual(res.data["order_number"], "ST-STATUS-1")
-        self.assertEqual(res.data["status"], "pending")
-        self.assertEqual(res.data["payment_status"], "pending")
-        self.assertNotIn("customer_email", res.data)
+        self.assertEqual(res.status_code, status.HTTP_404_NOT_FOUND)
 

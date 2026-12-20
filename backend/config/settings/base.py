@@ -6,6 +6,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import environ
+from corsheaders.defaults import default_headers
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -97,6 +98,7 @@ AUTH_PASSWORD_VALIDATORS = [
 
 # Custom user model with email as the username field.
 AUTH_USER_MODEL = "accounts.User"
+PASSWORD_RESET_TIMEOUT = 3600
 
 # --- i18n --------------------------------------------------------------
 LANGUAGE_CODE = "en-us"
@@ -153,6 +155,7 @@ SIMPLE_JWT = {
 # --- CORS ------------------------------------------------------------------
 CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS", default=["http://localhost:5173"])
 CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOW_HEADERS = (*default_headers, "x-guest-session-id", "idempotency-key")
 
 # --- Payments --------------------------------------------------------------
 PAYMENTS_PROVIDER = env("PAYMENTS_PROVIDER", default="mock")

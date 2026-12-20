@@ -2,6 +2,7 @@ import re
 
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
+from django.db import transaction
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import AuthenticationFailed, NotFound, PermissionDenied, ValidationError
@@ -9,7 +10,8 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .models import Address, check_demo_token, demo_token
+from .models import Address
+from .tokens import account_link_user, email_verification_tokens, make_account_link, password_reset_tokens
 from apps.core.demo_guard import guard_demo_account_mutation
 from apps.core.throttles import AuthRateThrottle
 from apps.core.emails import (
@@ -60,7 +62,7 @@ def register(request):
         last_name=ser.validated_data.get("last_name", ""),
         email_verified=False,
     )
-    v_token = demo_token("mverify", user.pk)
+    v_token = make_account_link(user, email_verification_tokens)
     dispatch_email_safely(build_account_verification_email(user, v_token))
     data = {
         **_issue_tokens(user),
@@ -141,11 +143,11 @@ def change_password(request):
 def request_password_reset(request):
     email = str(request.data.get("email", "")).strip().lower()
     generic_msg = "If an account with that email exists, a reset link has been sent."
-    user = User.objects.filter(email=email).first()
+    user = User.objects.filter(email=email, is_active=True).first()
     if not user:
         return Response({"detail": generic_msg})
     guard_demo_account_mutation(user, "reset the password")
-    token = demo_token("mreset", user.pk)
+    token = make_account_link(user, password_reset_tokens)
     dispatch_email_safely(build_password_reset_email(user, token))
     if settings.DEBUG:
         return Response(
@@ -161,13 +163,11 @@ def request_password_reset(request):
 @api_view(["POST"])
 @permission_classes([AllowAny])
 @throttle_classes([AuthRateThrottle])
+@transaction.atomic
 def confirm_password_reset(request):
     ser = ConfirmResetSerializer(data=request.data)
     ser.is_valid(raise_exception=True)
-    uid = check_demo_token("mreset", ser.validated_data["token"])
-    if uid is None:
-        raise ValidationError({"token": ["Invalid or expired token."]})
-    user = User.objects.filter(pk=uid).first()
+    user = account_link_user(User.objects.select_for_update(), ser.validated_data["token"], password_reset_tokens)
     if not user:
         raise ValidationError({"token": ["Invalid or expired token."]})
     guard_demo_account_mutation(user, "reset the password")
@@ -179,11 +179,11 @@ def confirm_password_reset(request):
 @api_view(["POST"])
 @permission_classes([AllowAny])
 @throttle_classes([AuthRateThrottle])
+@transaction.atomic
 def verify_email(request):
-    uid = check_demo_token("mverify", str(request.data.get("token", "")))
-    if uid is None:
-        raise ValidationError({"token": ["Invalid or expired verification token."]})
-    user = User.objects.filter(pk=uid).first()
+    user = account_link_user(
+        User.objects.select_for_update(), str(request.data.get("token", "")), email_verification_tokens
+    )
     if not user:
         raise ValidationError({"token": ["Invalid or expired verification token."]})
     if not user.email_verified:
@@ -198,12 +198,12 @@ def verify_email(request):
 def resend_verification(request):
     email = str(request.data.get("email", "")).strip().lower()
     generic_msg = "If an account with that email exists, a verification email has been sent."
-    user = User.objects.filter(email=email).first()
+    user = User.objects.filter(email=email, is_active=True).first()
     if not user:
         return Response({"detail": generic_msg})
     if user.email_verified:
         return Response({"detail": "Email already verified."})
-    token = demo_token("mverify", user.pk)
+    token = make_account_link(user, email_verification_tokens)
     dispatch_email_safely(build_account_verification_email(user, token))
     if settings.DEBUG:
         return Response({"detail": generic_msg, "demo_verification_token": token, "demo_email": email})
