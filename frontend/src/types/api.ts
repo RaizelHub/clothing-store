@@ -408,6 +408,35 @@ export interface LowStockVariant {
   is_out_of_stock: boolean;
 }
 
+export type StockStatus = "in_stock" | "low_stock" | "out_of_stock";
+
+export interface InventoryAnalytics {
+  currency: string;
+  low_stock_threshold: number;
+  total_products: number;
+  total_variants: number;
+  total_available_stock: number;
+  in_stock_variants_count: number;
+  low_stock_variants_count: number;
+  out_of_stock_variants_count: number;
+  low_stock_products_count: number;
+  out_of_stock_products_count: number;
+  estimated_inventory_value: string;
+}
+
+export interface InventoryQueryParams {
+  q?: string;
+  status?: StockStatus | "all";
+  low?: boolean;
+  category?: string;
+  color?: string;
+  size?: string;
+  sort?: string;
+  threshold?: number;
+  page?: number;
+  page_size?: number;
+}
+
 // --- Settings / misc -------------------------------------------------------
 
 export interface StoreSettings {

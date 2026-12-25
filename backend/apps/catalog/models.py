@@ -178,7 +178,7 @@ class StoreSettings(models.Model):
     tax_rate = models.DecimalField(max_digits=6, decimal_places=4, default="0.08")
     shipping_flat_rate = models.DecimalField(max_digits=8, decimal_places=2, default="12.00")
     free_shipping_threshold = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True, default="150.00")
-    low_stock_threshold = models.PositiveIntegerField(default=5)
+    low_stock_threshold = models.PositiveIntegerField(default=10)
 
     class Meta:
         verbose_name_plural = "store settings"

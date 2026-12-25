@@ -732,7 +732,7 @@ class Command(BaseCommand):
                 "tax_rate": Decimal("0.08"),
                 "shipping_flat_rate": Decimal("12.00"),
                 "free_shipping_threshold": Decimal("150.00"),
-                "low_stock_threshold": 5,
+                "low_stock_threshold": 10,
             },
         )
 

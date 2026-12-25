@@ -7,6 +7,8 @@ import type {
   Coupon,
   Customer,
   DashboardStats,
+  InventoryAnalytics,
+  InventoryQueryParams,
   MediaConfigStatus,
   Order,
   OrderStatus,
@@ -15,6 +17,7 @@ import type {
   ProductSummary,
   Review,
   ReviewStatus,
+  StockStatus,
   StoreSettings,
 } from "@/types/api";
 
@@ -235,18 +238,83 @@ export interface InventoryRow {
   sku: string;
   product_id: number;
   product_name: string;
+  category_id: number;
+  category_name: string;
+  category_slug: string;
+  color_id: number;
   color_name: string;
+  size_id: number;
   size_name: string;
+  price: string;
+  stock_value: string;
   stock: number;
+  status: StockStatus;
   low: boolean;
   threshold: number;
   active_waitlist_count?: number;
   notified_waitlist_count?: number;
 }
 
+export interface PaginatedInventoryResponse {
+  count: number;
+  page: number;
+  page_size: number;
+  num_pages: number;
+  has_next: boolean;
+  has_previous: boolean;
+  currency: string;
+  threshold: number;
+  results: InventoryRow[];
+}
+
+function buildInventoryParams(params?: InventoryQueryParams): Record<string, string | number> {
+  const out: Record<string, string | number> = {};
+  if (!params) return out;
+  if (params.q?.trim()) out.q = params.q.trim();
+  if (params.status && params.status !== "all") out.status = params.status;
+  if (params.low) out.low = "true";
+  if (params.category && params.category !== "all") out.category = params.category;
+  if (params.color && params.color !== "all") out.color = params.color;
+  if (params.size && params.size !== "all") out.size = params.size;
+  if (params.sort && params.sort !== "default") out.sort = params.sort;
+  if (params.threshold !== undefined && params.threshold !== null) out.threshold = params.threshold;
+  if (params.page !== undefined) out.page = params.page;
+  if (params.page_size !== undefined) out.page_size = params.page_size;
+  return out;
+}
+
 export async function getInventory(lowOnly = false): Promise<InventoryRow[]> {
-  const { data } = await apiClient.get<InventoryRow[]>("/admin/inventory/", { params: lowOnly ? { low: "true" } : {} });
+  const { data } = await apiClient.get<InventoryRow[]>("/admin/inventory/", {
+    params: lowOnly ? { low: "true" } : {},
+  });
   return data;
+}
+
+export async function getInventoryPage(params: InventoryQueryParams): Promise<PaginatedInventoryResponse> {
+  const { data } = await apiClient.get<PaginatedInventoryResponse>("/admin/inventory/", {
+    params: buildInventoryParams({ ...params, page: params.page ?? 1, page_size: params.page_size ?? 20 }),
+  });
+  return data;
+}
+
+export async function getInventoryAnalytics(threshold?: number): Promise<InventoryAnalytics> {
+  const params = threshold !== undefined ? { threshold } : {};
+  const { data } = await apiClient.get<InventoryAnalytics>("/admin/inventory/analytics/", { params });
+  return data;
+}
+
+export async function exportInventoryCsv(params?: InventoryQueryParams): Promise<{ blob: Blob; filename: string }> {
+  const queryParams = buildInventoryParams({ ...params, page: undefined, page_size: undefined });
+  const res = await apiClient.get<Blob>("/admin/inventory/export/", {
+    params: queryParams,
+    responseType: "blob",
+  });
+  const disposition = String(res.headers?.["content-disposition"] ?? "");
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  const fallbackName = `studio-inventory-${new Date().toISOString().slice(0, 10)}.csv`;
+  const filename = match?.[1] || fallbackName;
+  const blob = res.data instanceof Blob ? res.data : new Blob([res.data], { type: "text/csv;charset=utf-8" });
+  return { blob, filename };
 }
 
 export async function updateInventory(

@@ -1328,7 +1328,7 @@ export function seedDB(): {
       tax_rate: 0.08,
       shipping_flat_rate: "12.00",
       free_shipping_threshold: "150.00",
-      low_stock_threshold: 5,
+      low_stock_threshold: 10,
     },
     refreshTokens: [],
     seq: { order: 100, cartItem: 100, address: 100, wish: 100, coupon: 100, review: 100, product: 100, variant: 500, image: 500, user: 100, backInStock: 100 },

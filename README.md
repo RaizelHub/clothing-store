@@ -25,7 +25,13 @@ A full-stack luxury minimalist apparel storefront and operations suite built wit
 
 ### Staff Operations Suite (`/admin`)
 - **Executive Dashboard**: Revenue totals (excluding pending, cancelled, unpaid, failed, and refunded orders), 30-day KPIs, order status breakdown, top products, and low-stock/out-of-stock variant alerts.
-- **Management Consoles**: Orders fulfillment & carrier tracking updates, Product & Responsive Gallery editor (Cloudinary or local storage with magic-byte/Pillow validation), Inventory stock adjustments (triggering back-in-stock notifications), Collections, Outfits, Coupons, Review Moderation, Customer CRM, and Store Settings.
+- **Management Consoles**: Orders fulfillment & carrier tracking updates, Product & Responsive Gallery editor (Cloudinary or local storage with magic-byte/Pillow validation), Inventory Analytics & Low-Stock Monitoring (`/admin/inventory` — real-time variant KPIs, estimated stock value, configurable low-stock threshold defaulting to `10` units, search/filter/sort/pagination, inline stock adjustments triggering back-in-stock notifications, and formula-safe staff-only CSV export), Collections, Outfits, Coupons, Review Moderation, Customer CRM, and Store Settings.
+
+#### Inventory API Endpoints (Staff Only)
+- `GET /api/admin/inventory/` — Enriched variant inventory list supporting `q`, `status` (`in_stock` | `low_stock` | `out_of_stock`), `low=true`, `category`, `color`, `size`, `sort`, `threshold`, `page`, and `page_size`.
+- `GET /api/admin/inventory/analytics/` — Aggregated product count, variant count, total available stock, in-stock/low-stock/out-of-stock counts, and estimated retail inventory value (`price_override` → `sale_price` → `base_price`).
+- `GET /api/admin/inventory/export/` — Formula-injection-safe UTF-8 CSV download of filtered inventory records with column headers, export date, and `X-Content-Type-Options: nosniff`.
+- `PATCH /api/admin/inventory/<variant_id>/` — Inline variant stock update (preserves checkout synchronization and back-in-stock subscriber notifications).
 
 ---
 

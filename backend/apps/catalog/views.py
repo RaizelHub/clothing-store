@@ -7,6 +7,7 @@ from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Min, Q
 from django.db.models.functions import Coalesce
+from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, parser_classes, permission_classes
@@ -20,6 +21,13 @@ from apps.common.money import from_cents, placeholder_image
 from apps.core.demo_guard import guard_demo_admin_destructive
 from apps.orders.models import CartItem
 
+from .inventory_service import (
+    build_inventory_queryset,
+    compute_inventory_analytics,
+    parse_threshold,
+    render_inventory_csv,
+    serialize_inventory_variant,
+)
 from .media_storage import (
     MediaConfigurationError,
     MediaUploadError,
@@ -947,43 +955,66 @@ def admin_product_images_reorder(request, product_id):
 @api_view(["GET"])
 def admin_inventory(request):
     _require_staff(request)
-    threshold = StoreSettings.get_solo().low_stock_threshold
-    low_only = request.query_params.get("low") in ("true", "1")
-    rows = []
-    variants = (
-        ProductVariant.objects.select_related("product", "color", "size")
-        .annotate(
-            active_waitlist_count=Count(
-                "back_in_stock_subscriptions",
-                filter=Q(back_in_stock_subscriptions__status=BackInStockSubscription.STATUS_ACTIVE),
-            ),
-            notified_waitlist_count=Count(
-                "back_in_stock_subscriptions",
-                filter=Q(back_in_stock_subscriptions__status=BackInStockSubscription.STATUS_NOTIFIED),
-            ),
-        )
-        .order_by("product_id", "id")
-    )
-    for v in variants:
-        low = v.stock <= threshold
-        if low_only and not low:
-            continue
-        rows.append(
+    settings_obj = StoreSettings.get_solo()
+    threshold = parse_threshold(request.query_params.get("threshold"), settings_obj.low_stock_threshold)
+    qs = build_inventory_queryset(request.query_params, threshold)
+
+    if "page" in request.query_params or "page_size" in request.query_params:
+        try:
+            page_num = max(1, int(request.query_params.get("page", 1)))
+        except (TypeError, ValueError):
+            page_num = 1
+        try:
+            page_size = min(100, max(1, int(request.query_params.get("page_size", 20))))
+        except (TypeError, ValueError):
+            page_size = 20
+
+        total_count = qs.count()
+        num_pages = max(1, (total_count + page_size - 1) // page_size)
+        page_num = min(page_num, num_pages)
+        start = (page_num - 1) * page_size
+        page_variants = list(qs[start : start + page_size])
+        rows = [serialize_inventory_variant(v, threshold) for v in page_variants]
+        return Response(
             {
-                "variant_id": v.id,
-                "sku": v.sku,
-                "product_id": v.product_id,
-                "product_name": v.product.name,
-                "color_name": v.color.name,
-                "size_name": v.size.name,
-                "stock": v.stock,
-                "low": low,
+                "count": total_count,
+                "page": page_num,
+                "page_size": page_size,
+                "num_pages": num_pages,
+                "has_next": page_num < num_pages,
+                "has_previous": page_num > 1,
+                "currency": settings_obj.currency,
                 "threshold": threshold,
-                "active_waitlist_count": v.active_waitlist_count,
-                "notified_waitlist_count": v.notified_waitlist_count,
+                "results": InventoryRowSerializer(rows, many=True).data,
             }
         )
+
+    rows = [serialize_inventory_variant(v, threshold) for v in qs]
     return Response(InventoryRowSerializer(rows, many=True).data)
+
+
+@api_view(["GET"])
+def admin_inventory_analytics(request):
+    _require_staff(request)
+    settings_obj = StoreSettings.get_solo()
+    threshold = parse_threshold(request.query_params.get("threshold"), settings_obj.low_stock_threshold)
+    return Response(compute_inventory_analytics(settings_obj.currency, threshold))
+
+
+@api_view(["GET"])
+def admin_inventory_export(request):
+    _require_staff(request)
+    settings_obj = StoreSettings.get_solo()
+    threshold = parse_threshold(request.query_params.get("threshold"), settings_obj.low_stock_threshold)
+    qs = build_inventory_queryset(request.query_params, threshold)
+    rows = [serialize_inventory_variant(v, threshold) for v in qs]
+    now = timezone.now()
+    csv_body = "\ufeff" + render_inventory_csv(rows, settings_obj.currency, threshold, exported_at=now)
+    filename = f"studio-inventory-{now.strftime('%Y-%m-%d')}.csv"
+    response = HttpResponse(csv_body, content_type="text/csv; charset=utf-8")
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 @api_view(["PATCH"])

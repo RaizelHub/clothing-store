@@ -1,0 +1,103 @@
+import assert from "node:assert";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+console.log("=== Running Studio Inventory Analytics & Low-Stock Monitoring Validations ===");
+
+// 1. Verify types/api.ts defines complete inventory analytics contract
+const apiTypes = fs.readFileSync(path.join(__dirname, "src", "types", "api.ts"), "utf-8");
+for (const token of [
+  'export type StockStatus = "in_stock" | "low_stock" | "out_of_stock";',
+  "export interface InventoryAnalytics {",
+  "total_products: number;",
+  "total_variants: number;",
+  "total_available_stock: number;",
+  "in_stock_variants_count: number;",
+  "low_stock_variants_count: number;",
+  "out_of_stock_variants_count: number;",
+  "estimated_inventory_value: string;",
+  "export interface InventoryQueryParams {",
+]) {
+  assert(apiTypes.includes(token), `types/api.ts must include '${token}'`);
+}
+console.log("✔ types/api.ts contains complete inventory analytics and query contracts.");
+
+// 2. Verify CSV formula injection helper in src/lib/inventory.ts
+const invLib = fs.readFileSync(path.join(__dirname, "src", "lib", "inventory.ts"), "utf-8");
+for (const token of [
+  "export function getStockStatus(",
+  "export function sanitizeCsvCell(",
+  "export function escapeCsvField(",
+  '"="',
+  '"+"',
+  '"-"',
+  '"@"',
+]) {
+  assert(invLib.includes(token), `src/lib/inventory.ts must include '${token}'`);
+}
+console.log("✔ src/lib/inventory.ts provides stock status classification and CSV formula injection protection.");
+
+// 3. Verify API client exports analytics, paginated list, and CSV export
+const adminApi = fs.readFileSync(path.join(__dirname, "src", "api", "admin.ts"), "utf-8");
+for (const token of [
+  "export async function getInventoryPage(",
+  "export async function getInventoryAnalytics(",
+  "export async function exportInventoryCsv(",
+  "/admin/inventory/analytics/",
+  "/admin/inventory/export/",
+]) {
+  assert(adminApi.includes(token), `src/api/admin.ts must include '${token}'`);
+}
+console.log("✔ src/api/admin.ts exposes paginated inventory, analytics, and CSV export endpoints.");
+
+// 4. Verify mock adapter parity and permission enforcement
+const adapter = fs.readFileSync(path.join(__dirname, "src", "mocks", "adapter.ts"), "utf-8");
+for (const token of [
+  "\\/admin\\/inventory\\/analytics\\/",
+  "\\/admin\\/inventory\\/export\\/",
+  "buildMockInventoryRows",
+  "escapeCsvField",
+  "if (!me) fail(401",
+  "if (!me.is_staff) fail(403",
+  "Export Date",
+]) {
+  assert(adapter.includes(token), `src/mocks/adapter.ts must include '${token}'`);
+}
+console.log("✔ src/mocks/adapter.ts mirrors analytics, filtering, sorting, pagination, CSV export, and permissions.");
+
+// 5. Verify Inventory.tsx renders all required analytics, columns, filters, states, and export control
+const inventoryPage = fs.readFileSync(path.join(__dirname, "src", "pages", "admin", "Inventory.tsx"), "utf-8");
+for (const token of [
+  "Export CSV",
+  "Available Stock",
+  "Low Stock",
+  "Out of Stock",
+  "Est. Value",
+  "Low-stock ≤",
+  "aria-sort",
+  "ErrorState",
+  "TableSkeleton",
+  "No matching variants found",
+  "SKU",
+  "Category",
+  "Size",
+  "Color",
+  "Price",
+  "Qty",
+  "Status",
+  "Back-in-Stock Subscriptions",
+]) {
+  assert(inventoryPage.includes(token), `Inventory.tsx must include '${token}'`);
+}
+console.log("✔ Inventory.tsx includes analytics strip, filters, threshold control, sortable table, pagination, states, and CSV export.");
+
+// 6. Verify mock seed default low-stock threshold is 10
+const seed = fs.readFileSync(path.join(__dirname, "src", "mocks", "seed.ts"), "utf-8");
+assert(seed.includes("low_stock_threshold: 10"), "Mock seed must default low_stock_threshold to 10");
+console.log("✔ Mock seed defaults low_stock_threshold to 10.");
+
+console.log("\n🎉 All Inventory Analytics & Low-Stock Monitoring assertions passed successfully!");

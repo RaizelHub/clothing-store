@@ -15,6 +15,7 @@ import type { DBState, DBProduct, DBVariant, DBUser, DBCartItem, DBWishItem, DBO
 import { getDB, saveDB } from "./db";
 import { nextId } from "./seed";
 import { placeholderImage } from "@/lib/format";
+import { escapeCsvField, getStockStatus, STOCK_STATUS_LABELS } from "@/lib/inventory";
 import type {
   Address,
   BackInStockStatus,
@@ -93,12 +94,12 @@ function decodeRefresh(db: DBState, token: string): DBUser | null {
 
 // --- response helpers ------------------------------------------------------
 
-function ok(status: number, data: unknown): AxiosResponse {
+function ok(status: number, data: unknown, headers?: Record<string, string>): AxiosResponse {
   return {
     status,
     statusText: String(status),
     data,
-    headers: { "content-type": "application/json" },
+    headers: headers ?? { "content-type": "application/json" },
     config: {} as InternalAxiosRequestConfig,
   };
 }
@@ -885,6 +886,136 @@ function dashboardStats(db: DBState): DashboardStats {
     recent_orders: [...db.orders].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 6).map(orderShape),
     customer_count: db.users.filter((u) => !u.is_staff).length,
   };
+}
+
+function buildMockInventoryRows(db: DBState, query: URLSearchParams) {
+  const rawThreshold = query.get("threshold");
+  let threshold = db.settings.low_stock_threshold;
+  if (rawThreshold !== null && rawThreshold.trim() !== "") {
+    const parsed = Number(rawThreshold);
+    if (!Number.isInteger(parsed) || parsed < 0) {
+      fail(400, { threshold: ["Low-stock threshold must be a non-negative integer."] });
+    }
+    threshold = parsed;
+  }
+
+  let rows = db.products.flatMap((p) => {
+    const cat = db.categories.find((c) => c.id === p.category_id);
+    return p.variants.map((v) => {
+      const col = db.colors.find((c) => c.id === v.color_id);
+      const sz = db.sizes.find((s) => s.id === v.size_id);
+      const unitCents = v.price_override_cents ?? p.sale_price_cents ?? p.base_price_cents;
+      const status = getStockStatus(v.stock, threshold);
+      return {
+        variant_id: v.id,
+        sku: v.sku,
+        product_id: p.id,
+        product_name: p.name,
+        category_id: p.category_id,
+        category_name: cat?.name ?? "",
+        category_slug: cat?.slug ?? "",
+        color_id: v.color_id,
+        color_name: col?.name ?? "",
+        size_id: v.size_id,
+        size_name: sz?.name ?? "",
+        size_sort_order: sz?.sort_order ?? 0,
+        price_cents: unitCents,
+        price: centsToStr(unitCents),
+        stock_value: centsToStr(unitCents * v.stock),
+        stock: v.stock,
+        status,
+        status_rank: status === "out_of_stock" ? 0 : status === "low_stock" ? 1 : 2,
+        low: v.stock <= threshold,
+        threshold,
+        active_waitlist_count: db.backInStock.filter((s) => s.variant_id === v.id && s.status === "active").length,
+        notified_waitlist_count: db.backInStock.filter((s) => s.variant_id === v.id && s.status === "notified").length,
+      };
+    });
+  });
+
+  const q = (query.get("q") ?? "").trim().toLowerCase();
+  if (q) {
+    rows = rows.filter(
+      (r) =>
+        r.product_name.toLowerCase().includes(q) ||
+        r.sku.toLowerCase().includes(q) ||
+        r.category_name.toLowerCase().includes(q) ||
+        r.color_name.toLowerCase().includes(q) ||
+        r.size_name.toLowerCase().includes(q)
+    );
+  }
+
+  const statusFilter = (query.get("status") ?? "").trim().toLowerCase();
+  const lowOnly = ["true", "1"].includes((query.get("low") ?? "").trim().toLowerCase());
+  if (statusFilter === "out_of_stock" || statusFilter === "low_stock" || statusFilter === "in_stock") {
+    rows = rows.filter((r) => r.status === statusFilter);
+  } else if (lowOnly) {
+    rows = rows.filter((r) => r.low);
+  }
+
+  const category = (query.get("category") ?? "").trim();
+  if (category && category !== "all") {
+    rows = /^\d+$/.test(category)
+      ? rows.filter((r) => r.category_id === Number(category))
+      : rows.filter((r) => r.category_slug === category);
+  }
+
+  const color = (query.get("color") ?? "").trim();
+  if (color && color !== "all") {
+    rows = /^\d+$/.test(color)
+      ? rows.filter((r) => r.color_id === Number(color))
+      : rows.filter((r) => r.color_name.toLowerCase() === color.toLowerCase());
+  }
+
+  const size = (query.get("size") ?? "").trim();
+  if (size && size !== "all") {
+    rows = /^\d+$/.test(size)
+      ? rows.filter((r) => r.size_id === Number(size))
+      : rows.filter((r) => r.size_name.toLowerCase() === size.toLowerCase());
+  }
+
+  const sortKey = (query.get("sort") ?? "default").trim().toLowerCase();
+  rows.sort((a, b) => {
+    switch (sortKey) {
+      case "product_asc":
+        return a.product_name.localeCompare(b.product_name) || a.variant_id - b.variant_id;
+      case "product_desc":
+        return b.product_name.localeCompare(a.product_name) || a.variant_id - b.variant_id;
+      case "sku_asc":
+        return a.sku.localeCompare(b.sku) || a.variant_id - b.variant_id;
+      case "sku_desc":
+        return b.sku.localeCompare(a.sku) || a.variant_id - b.variant_id;
+      case "category_asc":
+        return a.category_name.localeCompare(b.category_name) || a.product_name.localeCompare(b.product_name);
+      case "category_desc":
+        return b.category_name.localeCompare(a.category_name) || a.product_name.localeCompare(b.product_name);
+      case "size_asc":
+        return a.size_sort_order - b.size_sort_order || a.size_name.localeCompare(b.size_name);
+      case "size_desc":
+        return b.size_sort_order - a.size_sort_order || b.size_name.localeCompare(a.size_name);
+      case "color_asc":
+        return a.color_name.localeCompare(b.color_name) || a.variant_id - b.variant_id;
+      case "color_desc":
+        return b.color_name.localeCompare(a.color_name) || a.variant_id - b.variant_id;
+      case "price_asc":
+        return a.price_cents - b.price_cents || a.variant_id - b.variant_id;
+      case "price_desc":
+        return b.price_cents - a.price_cents || a.variant_id - b.variant_id;
+      case "stock_asc":
+        return a.stock - b.stock || a.product_name.localeCompare(b.product_name);
+      case "stock_desc":
+        return b.stock - a.stock || a.product_name.localeCompare(b.product_name);
+      case "status_asc":
+        return a.status_rank - b.status_rank || a.stock - b.stock;
+      case "status_desc":
+        return b.status_rank - a.status_rank || b.stock - a.stock;
+      default:
+        return a.product_id - b.product_id || a.variant_id - b.variant_id;
+    }
+  });
+
+  const cleanRows = rows.map(({ price_cents: _pc, size_sort_order: _ss, status_rank: _sr, ...rest }) => rest);
+  return { rows: cleanRows, threshold };
 }
 
 // --- route registry --------------------------------------------------------
@@ -2304,27 +2435,151 @@ const routes: MockRoute[] = [
   },
   {
     method: "get",
+    pattern: /^\/admin\/inventory\/analytics\/?$/,
+    handler: ({ db, me, query }) => {
+      if (!me) fail(401, { detail: "Authentication credentials were not provided." });
+      if (!me.is_staff) fail(403, { detail: "Staff only." });
+      const rawThreshold = query.get("threshold");
+      let threshold = db.settings.low_stock_threshold;
+      if (rawThreshold !== null && rawThreshold.trim() !== "") {
+        const parsed = Number(rawThreshold);
+        if (!Number.isInteger(parsed) || parsed < 0) {
+          fail(400, { threshold: ["Low-stock threshold must be a non-negative integer."] });
+        }
+        threshold = parsed;
+      }
+
+      let totalVariants = 0;
+      let totalAvailableStock = 0;
+      let inStockVariantsCount = 0;
+      let lowStockVariantsCount = 0;
+      let outOfStockVariantsCount = 0;
+      let estimatedInventoryValueCents = 0;
+      let lowStockProductsCount = 0;
+      let outOfStockProductsCount = 0;
+
+      for (const p of db.products) {
+        let productStock = 0;
+        let hasAlert = false;
+        for (const v of p.variants) {
+          totalVariants += 1;
+          totalAvailableStock += v.stock;
+          productStock += v.stock;
+          const unitCents = v.price_override_cents ?? p.sale_price_cents ?? p.base_price_cents;
+          estimatedInventoryValueCents += v.stock * unitCents;
+          const st = getStockStatus(v.stock, threshold);
+          if (st === "out_of_stock") {
+            outOfStockVariantsCount += 1;
+            hasAlert = true;
+          } else if (st === "low_stock") {
+            lowStockVariantsCount += 1;
+            hasAlert = true;
+          } else {
+            inStockVariantsCount += 1;
+          }
+        }
+        if (productStock === 0) {
+          outOfStockProductsCount += 1;
+        } else if (hasAlert) {
+          lowStockProductsCount += 1;
+        }
+      }
+
+      return ok(200, {
+        currency: db.settings.currency,
+        low_stock_threshold: threshold,
+        total_products: db.products.length,
+        total_variants: totalVariants,
+        total_available_stock: totalAvailableStock,
+        in_stock_variants_count: inStockVariantsCount,
+        low_stock_variants_count: lowStockVariantsCount,
+        out_of_stock_variants_count: outOfStockVariantsCount,
+        low_stock_products_count: lowStockProductsCount,
+        out_of_stock_products_count: outOfStockProductsCount,
+        estimated_inventory_value: centsToStr(estimatedInventoryValueCents),
+      });
+    },
+  },
+  {
+    method: "get",
+    pattern: /^\/admin\/inventory\/export\/?$/,
+    handler: ({ db, me, query }) => {
+      if (!me) fail(401, { detail: "Authentication credentials were not provided." });
+      if (!me.is_staff) fail(403, { detail: "Staff only." });
+      const { rows, threshold } = buildMockInventoryRows(db, query);
+      const now = new Date();
+      const exportDate = now.toISOString().replace("T", " ").slice(0, 19) + " UTC";
+      const headers = [
+        "Product Name",
+        "SKU",
+        "Category",
+        "Size",
+        "Color",
+        "Price",
+        "Currency",
+        "Quantity",
+        "Stock Value",
+        "Stock Status",
+        "Low Stock Threshold",
+        "Export Date",
+      ];
+      const lines = [headers.join(",")];
+      for (const r of rows) {
+        lines.push(
+          [
+            escapeCsvField(r.product_name),
+            escapeCsvField(r.sku),
+            escapeCsvField(r.category_name),
+            escapeCsvField(r.size_name),
+            escapeCsvField(r.color_name),
+            escapeCsvField(r.price),
+            escapeCsvField(db.settings.currency),
+            String(r.stock),
+            escapeCsvField(r.stock_value),
+            escapeCsvField(STOCK_STATUS_LABELS[r.status]),
+            String(threshold),
+            escapeCsvField(exportDate),
+          ].join(",")
+        );
+      }
+      const csvText = "\ufeff" + lines.join("\r\n");
+      const filename = `studio-inventory-${now.toISOString().slice(0, 10)}.csv`;
+      return ok(200, new Blob([csvText], { type: "text/csv;charset=utf-8" }), {
+        "content-type": "text/csv; charset=utf-8",
+        "content-disposition": `attachment; filename="${filename}"`,
+        "x-content-options": "nosniff",
+      });
+    },
+  },
+  {
+    method: "get",
     pattern: /^\/admin\/inventory\/?$/,
     handler: ({ db, me, query }) => {
-      if (!me?.is_staff) fail(403, { detail: "Staff only." });
-      const threshold = db.settings.low_stock_threshold;
-      const only = query.get("low");
-      const rows = db.products.flatMap((p) =>
-        p.variants.map((v) => ({
-          variant_id: v.id,
-          sku: v.sku,
-          product_id: p.id,
-          product_name: p.name,
-          color_name: db.colors.find((c) => c.id === v.color_id)?.name ?? "",
-          size_name: db.sizes.find((s) => s.id === v.size_id)?.name ?? "",
-          stock: v.stock,
-          low: v.stock <= threshold,
+      if (!me) fail(401, { detail: "Authentication credentials were not provided." });
+      if (!me.is_staff) fail(403, { detail: "Staff only." });
+      const { rows, threshold } = buildMockInventoryRows(db, query);
+
+      if (query.has("page") || query.has("page_size")) {
+        const rawPage = Number(query.get("page") ?? 1);
+        const rawSize = Number(query.get("page_size") ?? 20);
+        const pageSize = Number.isFinite(rawSize) ? Math.min(100, Math.max(1, Math.floor(rawSize))) : 20;
+        const numPages = Math.max(1, Math.ceil(rows.length / pageSize));
+        const page = Number.isFinite(rawPage) ? Math.min(numPages, Math.max(1, Math.floor(rawPage))) : 1;
+        const start = (page - 1) * pageSize;
+        return ok(200, {
+          count: rows.length,
+          page,
+          page_size: pageSize,
+          num_pages: numPages,
+          has_next: page < numPages,
+          has_previous: page > 1,
+          currency: db.settings.currency,
           threshold,
-          active_waitlist_count: db.backInStock.filter((s) => s.variant_id === v.id && s.status === "active").length,
-          notified_waitlist_count: db.backInStock.filter((s) => s.variant_id === v.id && s.status === "notified").length,
-        }))
-      );
-      return ok(200, only === "true" ? rows.filter((r) => r.low) : rows);
+          results: rows.slice(start, start + pageSize),
+        });
+      }
+
+      return ok(200, rows);
     },
   },
   {
