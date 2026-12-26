@@ -95,9 +95,45 @@ for (const token of [
 }
 console.log("✔ Inventory.tsx includes analytics strip, filters, threshold control, sortable table, pagination, states, and CSV export.");
 
-// 6. Verify mock seed default low-stock threshold is 10
+// 6. Verify mock seed default low-stock threshold is 10 and initializes adjustment log
 const seed = fs.readFileSync(path.join(__dirname, "src", "mocks", "seed.ts"), "utf-8");
 assert(seed.includes("low_stock_threshold: 10"), "Mock seed must default low_stock_threshold to 10");
-console.log("✔ Mock seed defaults low_stock_threshold to 10.");
+assert(seed.includes("inventoryAdjustments: [] as InventoryAdjustment[]"), "Mock seed must initialize inventoryAdjustments");
+console.log("✔ Mock seed defaults low_stock_threshold to 10 and initializes adjustment log.");
+
+// 7. Verify inventory adjustment audit log & optimistic concurrency protection
+for (const token of [
+  "export interface InventoryAdjustment {",
+  "previous_quantity: number;",
+  "new_quantity: number;",
+  "adjusted_by_email: string | null;",
+]) {
+  assert(apiTypes.includes(token), `types/api.ts must include '${token}'`);
+}
+for (const token of [
+  "export async function listInventoryAdjustments(",
+  "/admin/inventory/adjustments/",
+  "expected_stock?: number;",
+]) {
+  assert(adminApi.includes(token), `src/api/admin.ts must include '${token}'`);
+}
+for (const token of [
+  "\\/admin\\/inventory\\/adjustments\\/",
+  "expected_stock",
+  "fail(409,",
+  "db.inventoryAdjustments.unshift(adjustment)",
+]) {
+  assert(adapter.includes(token), `src/mocks/adapter.ts must include '${token}'`);
+}
+for (const token of [
+  "Adjust stock quantity",
+  "Recent Inventory Adjustments",
+  "expected_stock: adjustingRow.stock",
+  "ADJUSTMENT_REASON_OPTIONS",
+  "Adjustment log unavailable",
+]) {
+  assert(inventoryPage.includes(token), `Inventory.tsx must include '${token}'`);
+}
+console.log("✔ Inventory adjustment audit log & optimistic concurrency checks passed.");
 
 console.log("\n🎉 All Inventory Analytics & Low-Stock Monitoring assertions passed successfully!");

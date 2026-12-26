@@ -14,6 +14,7 @@ from .models import (
     Category,
     Color,
     Collection,
+    InventoryAdjustment,
     Outfit,
     OutfitItem,
     Product,
@@ -382,6 +383,50 @@ class InventoryRowSerializer(serializers.Serializer):
     threshold = serializers.IntegerField()
     active_waitlist_count = serializers.IntegerField(default=0)
     notified_waitlist_count = serializers.IntegerField(default=0)
+
+
+class InventoryAdjustmentSerializer(serializers.ModelSerializer):
+    variant_id = serializers.IntegerField(source="variant.id", read_only=True)
+    sku = serializers.CharField(source="variant.sku", read_only=True)
+    product_id = serializers.IntegerField(source="variant.product_id", read_only=True)
+    product_name = serializers.CharField(source="variant.product.name", read_only=True)
+    color_name = serializers.CharField(source="variant.color.name", read_only=True)
+    size_name = serializers.CharField(source="variant.size.name", read_only=True)
+    delta = serializers.IntegerField(read_only=True)
+    reason_label = serializers.CharField(source="get_reason_display", read_only=True)
+    adjusted_by_id = serializers.IntegerField(source="adjusted_by.id", read_only=True, allow_null=True)
+    adjusted_by_email = serializers.CharField(source="adjusted_by.email", read_only=True, allow_null=True)
+    adjusted_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = InventoryAdjustment
+        fields = [
+            "id",
+            "variant_id",
+            "sku",
+            "product_id",
+            "product_name",
+            "color_name",
+            "size_name",
+            "previous_quantity",
+            "new_quantity",
+            "delta",
+            "reason",
+            "reason_label",
+            "note",
+            "adjusted_by_id",
+            "adjusted_by_name",
+            "adjusted_by_email",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+    def get_adjusted_by_name(self, obj):
+        user = obj.adjusted_by
+        if not user:
+            return None
+        full = f"{user.first_name} {user.last_name}".strip()
+        return full or user.email
 
 
 class BackInStockSubscriptionSerializer(serializers.ModelSerializer):

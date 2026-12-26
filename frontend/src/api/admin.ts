@@ -7,6 +7,8 @@ import type {
   Coupon,
   Customer,
   DashboardStats,
+  InventoryAdjustment,
+  InventoryAdjustmentReason,
   InventoryAnalytics,
   InventoryQueryParams,
   MediaConfigStatus,
@@ -317,14 +319,45 @@ export async function exportInventoryCsv(params?: InventoryQueryParams): Promise
   return { blob, filename };
 }
 
+export interface UpdateInventoryPayload {
+  stock: number;
+  expected_stock?: number;
+  reason?: InventoryAdjustmentReason;
+  note?: string;
+}
+
+export interface UpdateInventoryResult {
+  variant_id: number;
+  previous_stock?: number;
+  stock: number;
+  notified_count?: number;
+  adjustment?: InventoryAdjustment | null;
+}
+
 export async function updateInventory(
   variant_id: number,
-  stock: number
-): Promise<{ variant_id: number; stock: number; notified_count?: number }> {
-  const { data } = await apiClient.patch<{ variant_id: number; stock: number; notified_count?: number }>(
+  stockOrPayload: number | UpdateInventoryPayload
+): Promise<UpdateInventoryResult> {
+  const payload = typeof stockOrPayload === "number" ? { stock: stockOrPayload } : stockOrPayload;
+  const { data } = await apiClient.patch<UpdateInventoryResult>(
     `/admin/inventory/${variant_id}/`,
-    { stock }
+    payload
   );
+  return data;
+}
+
+export async function listInventoryAdjustments(params?: {
+  variant_id?: number;
+  reason?: InventoryAdjustmentReason | "all";
+  q?: string;
+  limit?: number;
+}): Promise<InventoryAdjustment[]> {
+  const query: Record<string, string | number> = {};
+  if (params?.variant_id !== undefined) query.variant_id = params.variant_id;
+  if (params?.reason && params.reason !== "all") query.reason = params.reason;
+  if (params?.q?.trim()) query.q = params.q.trim();
+  if (params?.limit !== undefined) query.limit = params.limit;
+  const { data } = await apiClient.get<InventoryAdjustment[]>("/admin/inventory/adjustments/", { params: query });
   return data;
 }
 

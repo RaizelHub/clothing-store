@@ -1,25 +1,28 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, ArrowUpDown, Bell, ChevronLeft, ChevronRight, Download, RefreshCw, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Bell, ChevronLeft, ChevronRight, Download, History, RefreshCw, Search } from "lucide-react";
 import {
   exportInventoryCsv,
   getAdminBackInStock,
   getInventoryAnalytics,
   getInventoryPage,
+  listInventoryAdjustments,
   updateInventory,
   updateStoreSettings,
+  type InventoryRow,
 } from "@/api/admin";
 import { getCategories, getColors, getSizes } from "@/api/products";
 import { Button } from "@/components/ui/Button";
-import { Input } from "@/components/ui/fields";
+import { Field, Input } from "@/components/ui/fields";
+import { Modal } from "@/components/ui/Modal";
 import { Notice } from "@/components/ui/misc";
 import { ErrorState, TableSkeleton } from "@/components/ui/StateViews";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { getApiErrorMessage } from "@/lib/errors";
 import { formatCount, formatDateTime, formatMoney } from "@/lib/format";
-import { STOCK_STATUS_LABELS } from "@/lib/inventory";
-import type { BackInStockStatus, Category, StockStatus } from "@/types/api";
+import { ADJUSTMENT_REASON_OPTIONS, STOCK_STATUS_LABELS } from "@/lib/inventory";
+import type { BackInStockStatus, Category, InventoryAdjustmentReason, StockStatus } from "@/types/api";
 import { cn } from "@/lib/utils";
 
 const PAGE_SIZE = 20;
@@ -61,8 +64,12 @@ export function InventoryPage() {
   const [sort, setSort] = useState(params.get("sort") ?? "stock_asc");
   const [page, setPage] = useState(Math.max(1, Number(params.get("page") ?? 1) || 1));
 
-  const [editing, setEditing] = useState<number | null>(null);
+  const [adjustingRow, setAdjustingRow] = useState<InventoryRow | null>(null);
   const [draftStock, setDraftStock] = useState("");
+  const [draftReason, setDraftReason] = useState<InventoryAdjustmentReason>("correction");
+  const [draftNote, setDraftNote] = useState("");
+  const [adjustError, setAdjustError] = useState<string | null>(null);
+  const [adjustmentReasonFilter, setAdjustmentReasonFilter] = useState<InventoryAdjustmentReason | "all">("all");
   const [thresholdDraft, setThresholdDraft] = useState<string>("");
   const [notice, setNotice] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [isExporting, setIsExporting] = useState(false);
@@ -112,23 +119,49 @@ export function InventoryPage() {
     queryFn: () => getAdminBackInStock({ status: waitlistFilter }),
   });
 
+  const adjustmentsQuery = useQuery({
+    queryKey: ["admin", "inventory", "adjustments", adjustmentReasonFilter],
+    queryFn: () => listInventoryAdjustments({ reason: adjustmentReasonFilter, limit: 50 }),
+  });
+
   const saveStock = useMutation({
-    mutationFn: ({ id, stock }: { id: number; stock: number }) => updateInventory(id, stock),
+    mutationFn: (payload: {
+      id: number;
+      stock: number;
+      expected_stock: number;
+      reason: InventoryAdjustmentReason;
+      note: string;
+    }) =>
+      updateInventory(payload.id, {
+        stock: payload.stock,
+        expected_stock: payload.expected_stock,
+        reason: payload.reason,
+        note: payload.note,
+      }),
     onSuccess: (res) => {
-      setEditing(null);
+      setAdjustingRow(null);
+      setAdjustError(null);
       if (res.notified_count && res.notified_count > 0) {
         setNotice({
           tone: "success",
           text: `Stock updated to ${res.stock}. Back-in-stock notifications sent to ${res.notified_count} subscriber${res.notified_count === 1 ? "" : "s"}.`,
         });
+      } else if (res.adjustment) {
+        setNotice({
+          tone: "success",
+          text: `Stock adjusted from ${res.adjustment.previous_quantity} to ${res.stock} (${res.adjustment.reason_label}).`,
+        });
       } else {
-        setNotice({ tone: "success", text: `Stock updated to ${res.stock}.` });
+        setNotice({ tone: "success", text: `No change — stock remains ${res.stock}.` });
       }
       queryClient.invalidateQueries({ queryKey: ["admin", "inventory"] });
       queryClient.invalidateQueries({ queryKey: ["admin", "stats"] });
       queryClient.invalidateQueries({ queryKey: ["admin", "back-in-stock"] });
     },
-    onError: (err) => setNotice({ tone: "error", text: getApiErrorMessage(err) }),
+    onError: (err) => {
+      setAdjustError(getApiErrorMessage(err));
+      queryClient.invalidateQueries({ queryKey: ["admin", "inventory"] });
+    },
   });
 
   const saveThreshold = useMutation({
@@ -587,54 +620,27 @@ export function InventoryPage() {
                       {formatMoney(r.price, currency)}
                     </td>
                     <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                      {editing === r.variant_id ? (
-                        <form
-                          className="inline-flex items-center justify-end gap-1.5"
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            saveStock.mutate({ id: r.variant_id, stock: Math.max(0, Number(draftStock) || 0) });
-                          }}
-                        >
-                          <Input
-                            autoFocus
-                            aria-label={`Quantity for ${r.sku}`}
-                            type="number"
-                            min="0"
-                            value={draftStock}
-                            onChange={(e) => setDraftStock(e.target.value)}
-                            className="!w-16 !px-1.5 !py-1 text-right text-xs font-mono"
-                          />
-                          <button type="submit" className="text-[11px] uppercase tracking-wider text-ink underline underline-offset-2">
-                            Save
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditing(null)}
-                            className="text-[11px] uppercase tracking-wider text-stone-400 underline underline-offset-2"
-                          >
-                            Cancel
-                          </button>
-                        </form>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditing(r.variant_id);
-                            setDraftStock(String(r.stock));
-                          }}
-                          title="Click to update quantity"
-                          className={cn(
-                            "font-mono text-xs font-medium underline-offset-2 hover:underline",
-                            r.status === "out_of_stock"
-                              ? "text-accent"
-                              : r.status === "low_stock"
-                                ? "text-amber-800"
-                                : "text-ink"
-                          )}
-                        >
-                          {formatCount(r.stock)}
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdjustingRow(r);
+                          setDraftStock(String(r.stock));
+                          setDraftReason(r.stock === 0 ? "restock" : "correction");
+                          setDraftNote("");
+                          setAdjustError(null);
+                        }}
+                        title="Adjust stock quantity with audit reason"
+                        className={cn(
+                          "font-mono text-xs font-medium underline-offset-2 hover:underline",
+                          r.status === "out_of_stock"
+                            ? "text-accent"
+                            : r.status === "low_stock"
+                              ? "text-amber-800"
+                              : "text-ink"
+                        )}
+                      >
+                        {formatCount(r.stock)}
+                      </button>
                     </td>
                     <td className="px-4 py-2.5 whitespace-nowrap">
                       <StockStatusLabel status={r.status} />
@@ -687,6 +693,108 @@ export function InventoryPage() {
           </div>
         </div>
       )}
+
+      {/* Inventory Adjustment Audit Log */}
+      <section className="space-y-4 pt-4 border-t border-stone-200" aria-label="Inventory adjustment history">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-xs uppercase tracking-widest text-stone-500 flex items-center gap-2">
+              <History size={13} aria-hidden="true" /> Recent Inventory Adjustments
+            </h2>
+            <p className="mt-1 text-xs text-stone-400">
+              Immutable audit log of administrator stock updates with previous quantity, new quantity, and reason.
+            </p>
+          </div>
+          <select
+            aria-label="Filter adjustments by reason"
+            value={adjustmentReasonFilter}
+            onChange={(e) => setAdjustmentReasonFilter(e.target.value as InventoryAdjustmentReason | "all")}
+            className="border border-stone-300 bg-paper px-2.5 py-1 text-xs text-ink focus:border-ink focus:outline-none"
+          >
+            <option value="all">All reasons</option>
+            {ADJUSTMENT_REASON_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="overflow-x-auto border border-stone-200">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-stone-200 text-left text-[11px] uppercase tracking-widest text-stone-500">
+                <th className="px-4 py-2.5">Timestamp</th>
+                <th className="px-4 py-2.5">Product / Variant</th>
+                <th className="px-4 py-2.5">SKU</th>
+                <th className="px-4 py-2.5 text-right">Change</th>
+                <th className="px-4 py-2.5">Reason / Note</th>
+                <th className="px-4 py-2.5">Administrator</th>
+              </tr>
+            </thead>
+            <tbody>
+              {adjustmentsQuery.isError ? (
+                <tr>
+                  <td colSpan={6} className="p-6">
+                    <ErrorState
+                      title="Adjustment log unavailable"
+                      message="Unable to load recent inventory adjustments."
+                      onRetry={() => adjustmentsQuery.refetch()}
+                      isRetrying={adjustmentsQuery.isFetching}
+                      compact
+                    />
+                  </td>
+                </tr>
+              ) : adjustmentsQuery.isLoading ? (
+                <TableSkeleton rows={3} cols={6} />
+              ) : (adjustmentsQuery.data ?? []).length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-5 py-8 text-center text-xs text-stone-400">
+                    No inventory adjustments recorded yet. Click any quantity above to adjust stock and record a reason.
+                  </td>
+                </tr>
+              ) : (
+                (adjustmentsQuery.data ?? []).map((adj) => (
+                  <tr key={adj.id} className="border-b border-stone-100 last:border-0">
+                    <td className="px-4 py-2.5 font-mono text-xs text-stone-500 whitespace-nowrap">
+                      {formatDateTime(adj.created_at)}
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <Link to={`/admin/products/${adj.product_id}/edit`} className="hover:underline text-ink">
+                        {adj.product_name}
+                      </Link>
+                      <span className="block text-xs text-stone-500">
+                        {adj.color_name} / {adj.size_name}
+                      </span>
+                    </td>
+                    <td className="px-4 py-2.5 font-mono text-xs text-stone-500 whitespace-nowrap">{adj.sku}</td>
+                    <td className="px-4 py-2.5 text-right font-mono text-xs whitespace-nowrap">
+                      <span className="text-stone-500">{adj.previous_quantity}</span>
+                      <span className="mx-1 text-stone-400">→</span>
+                      <span className="font-medium text-ink">{adj.new_quantity}</span>
+                      <span
+                        className={cn(
+                          "ml-1.5",
+                          adj.delta > 0 ? "text-stone-700" : adj.delta < 0 ? "text-accent" : "text-stone-400"
+                        )}
+                      >
+                        ({adj.delta > 0 ? `+${adj.delta}` : adj.delta})
+                      </span>
+                    </td>
+                    <td className="px-4 py-2.5 text-xs">
+                      <span className="font-medium text-ink">{adj.reason_label}</span>
+                      {adj.note && <span className="block text-stone-500">{adj.note}</span>}
+                    </td>
+                    <td className="px-4 py-2.5 text-xs text-stone-600 whitespace-nowrap">
+                      {adj.adjusted_by_name || adj.adjusted_by_email || "System"}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
       {/* Back-in-Stock Waitlist Visibility */}
       <section className="space-y-4 pt-4 border-t border-stone-200">
@@ -777,6 +885,104 @@ export function InventoryPage() {
           </table>
         </div>
       </section>
+      <Modal
+        open={Boolean(adjustingRow)}
+        onClose={() => {
+          if (!saveStock.isPending) {
+            setAdjustingRow(null);
+            setAdjustError(null);
+          }
+        }}
+        title="Adjust stock quantity"
+        size="sm"
+      >
+        {adjustingRow && (
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setAdjustError(null);
+              const parsed = Number(draftStock);
+              if (!Number.isInteger(parsed) || draftStock.trim() === "" || parsed < 0) {
+                setAdjustError("Enter a valid non-negative whole number.");
+                return;
+              }
+              saveStock.mutate({
+                id: adjustingRow.variant_id,
+                stock: parsed,
+                expected_stock: adjustingRow.stock,
+                reason: draftReason,
+                note: draftNote.trim(),
+              });
+            }}
+          >
+            <div className="border border-stone-200 bg-stone-50/60 px-3.5 py-2.5 text-xs">
+              <p className="font-medium text-ink">{adjustingRow.product_name}</p>
+              <p className="mt-0.5 font-mono text-stone-500">
+                {adjustingRow.color_name} / {adjustingRow.size_name} · {adjustingRow.sku}
+              </p>
+              <p className="mt-1 font-mono text-stone-600">
+                Current quantity: <span className="font-medium text-ink">{formatCount(adjustingRow.stock)}</span>
+              </p>
+            </div>
+
+            <Field label="New quantity">
+              <Input
+                autoFocus
+                type="number"
+                min="0"
+                step="1"
+                value={draftStock}
+                onChange={(e) => setDraftStock(e.target.value)}
+                className="font-mono"
+              />
+            </Field>
+
+            <Field label="Reason">
+              <select
+                value={draftReason}
+                onChange={(e) => setDraftReason(e.target.value as InventoryAdjustmentReason)}
+                className="w-full border border-stone-300 bg-paper px-3 py-2 text-sm text-ink focus:border-ink focus:outline-none"
+              >
+                {ADJUSTMENT_REASON_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+
+            <Field label="Note" optional>
+              <Input
+                maxLength={300}
+                placeholder="e.g. PO-2026-014, physical count, damaged seam"
+                value={draftNote}
+                onChange={(e) => setDraftNote(e.target.value)}
+              />
+            </Field>
+
+            {adjustError && <Notice tone="error">{adjustError}</Notice>}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setAdjustingRow(null);
+                  setAdjustError(null);
+                }}
+                disabled={saveStock.isPending}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" loading={saveStock.isPending}>
+                Save adjustment
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
     </div>
   );
 }

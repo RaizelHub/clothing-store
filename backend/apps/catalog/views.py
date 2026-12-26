@@ -42,6 +42,7 @@ from .models import (
     Category,
     Collection,
     Color,
+    InventoryAdjustment,
     Outfit,
     OutfitItem,
     Product,
@@ -67,6 +68,7 @@ from .serializers import (
     CategorySerializer,
     CollectionSerializer,
     ColorSerializer,
+    InventoryAdjustmentSerializer,
     InventoryRowSerializer,
     OutfitDetailSerializer,
     OutfitSummarySerializer,
@@ -1017,23 +1019,126 @@ def admin_inventory_export(request):
     return response
 
 
+def _parse_strict_non_negative_int(raw_value, field_name: str) -> int:
+    if isinstance(raw_value, bool) or raw_value is None:
+        raise ValidationError({field_name: ["A valid non-negative integer is required."]})
+    if isinstance(raw_value, float) and not raw_value.is_integer():
+        raise ValidationError({field_name: ["A valid whole integer is required."]})
+    if isinstance(raw_value, str):
+        stripped = raw_value.strip()
+        if not stripped or not re.fullmatch(r"-?\d+", stripped):
+            raise ValidationError({field_name: ["A valid integer is required."]})
+        parsed = int(stripped)
+    elif isinstance(raw_value, int):
+        parsed = raw_value
+    elif isinstance(raw_value, float):
+        parsed = int(raw_value)
+    else:
+        raise ValidationError({field_name: ["A valid integer is required."]})
+    if parsed < 0:
+        raise ValidationError({field_name: [f"{field_name.replace('_', ' ').capitalize()} cannot be negative."]})
+    return parsed
+
+
+@api_view(["GET"])
+def admin_inventory_adjustments(request):
+    """GET /api/admin/inventory/adjustments/ -> immutable audit log of staff stock adjustments."""
+    _require_staff(request)
+    qs = InventoryAdjustment.objects.select_related(
+        "variant",
+        "variant__product",
+        "variant__color",
+        "variant__size",
+        "adjusted_by",
+    ).all()
+
+    variant_id = (request.query_params.get("variant_id") or "").strip()
+    if variant_id.isdigit():
+        qs = qs.filter(variant_id=int(variant_id))
+
+    reason = (request.query_params.get("reason") or "").strip().lower()
+    if reason and reason != "all":
+        qs = qs.filter(reason=reason)
+
+    q = (request.query_params.get("q") or "").strip()
+    if q:
+        qs = qs.filter(
+            Q(variant__sku__icontains=q)
+            | Q(variant__product__name__icontains=q)
+            | Q(note__icontains=q)
+            | Q(reason__icontains=q)
+            | Q(adjusted_by__email__icontains=q)
+        )
+
+    try:
+        limit = min(200, max(1, int(request.query_params.get("limit", 50))))
+    except (TypeError, ValueError):
+        limit = 50
+
+    return Response(InventoryAdjustmentSerializer(qs[:limit], many=True).data)
+
+
 @api_view(["PATCH"])
 def admin_inventory_variant(request, pk):
     _require_staff(request)
-    v = ProductVariant.objects.select_related("product", "color", "size").filter(pk=pk).first()
-    if not v:
-        raise NotFound("Not found.")
-    try:
-        stock = int(request.data.get("stock"))
-    except (TypeError, ValueError):
-        raise ValidationError({"stock": ["A valid integer is required."]})
-    if stock < 0:
-        raise ValidationError({"stock": ["Stock cannot be negative."]})
-    previous_stock = v.stock
-    v.stock = stock
-    v.save(update_fields=["stock"])
-    notified_count = notify_variant_back_in_stock(v, previous_stock)
-    return Response({"variant_id": v.pk, "stock": v.stock, "notified_count": notified_count})
+    stock = _parse_strict_non_negative_int(request.data.get("stock"), "stock")
+
+    expected_stock_raw = request.data.get("expected_stock")
+    expected_stock = None
+    if expected_stock_raw is not None and str(expected_stock_raw).strip() != "":
+        expected_stock = _parse_strict_non_negative_int(expected_stock_raw, "expected_stock")
+
+    valid_reasons = dict(InventoryAdjustment.REASON_CHOICES)
+    reason = str(request.data.get("reason") or InventoryAdjustment.REASON_CORRECTION).strip().lower()
+    if reason not in valid_reasons:
+        raise ValidationError({"reason": [f"Invalid adjustment reason. Choose from: {', '.join(valid_reasons.keys())}."]})
+
+    note = str(request.data.get("note") or "").strip()[:300]
+
+    with transaction.atomic():
+        v = (
+            ProductVariant.objects.select_for_update()
+            .select_related("product", "color", "size")
+            .filter(pk=pk)
+            .first()
+        )
+        if not v:
+            raise NotFound("Not found.")
+
+        previous_stock = v.stock
+        if expected_stock is not None and previous_stock != expected_stock:
+            return Response(
+                {
+                    "detail": f"Stock was updated concurrently (expected {expected_stock}, found {previous_stock}). Please refresh and try again.",
+                    "current_stock": previous_stock,
+                    "expected_stock": expected_stock,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        adjustment = None
+        if stock != previous_stock:
+            v.stock = stock
+            v.save(update_fields=["stock"])
+            adjustment = InventoryAdjustment.objects.create(
+                variant=v,
+                previous_quantity=previous_stock,
+                new_quantity=stock,
+                reason=reason,
+                note=note,
+                adjusted_by=request.user,
+            )
+
+    notified_count = notify_variant_back_in_stock(v, previous_stock) if stock != previous_stock else 0
+    return Response(
+        {
+            "variant_id": v.pk,
+            "previous_stock": previous_stock,
+            "stock": v.stock,
+            "notified_count": notified_count,
+            "adjustment": InventoryAdjustmentSerializer(adjustment).data if adjustment else None,
+        }
+    )
 
 
 # --- Back-in-Stock Notifications ------------------------------------------------

@@ -346,3 +346,56 @@ class BackInStockSubscription(models.Model):
 
     def __str__(self):
         return f"{self.email} -> {self.variant.sku} ({self.status})"
+
+
+class InventoryAdjustment(models.Model):
+    """Immutable audit trail for manual administrator inventory quantity changes."""
+
+    REASON_RESTOCK = "restock"
+    REASON_CORRECTION = "correction"
+    REASON_DAMAGE = "damage"
+    REASON_RETURN = "return"
+    REASON_SHRINKAGE = "shrinkage"
+    REASON_OTHER = "other"
+
+    REASON_CHOICES = [
+        (REASON_RESTOCK, "Restock"),
+        (REASON_CORRECTION, "Inventory count correction"),
+        (REASON_DAMAGE, "Damaged / defective"),
+        (REASON_RETURN, "Customer return"),
+        (REASON_SHRINKAGE, "Shrinkage / loss"),
+        (REASON_OTHER, "Other"),
+    ]
+
+    variant = models.ForeignKey(
+        ProductVariant,
+        on_delete=models.CASCADE,
+        related_name="inventory_adjustments",
+    )
+    previous_quantity = models.PositiveIntegerField()
+    new_quantity = models.PositiveIntegerField()
+    reason = models.CharField(
+        max_length=32,
+        choices=REASON_CHOICES,
+        default=REASON_CORRECTION,
+        db_index=True,
+    )
+    note = models.CharField(max_length=300, blank=True, default="")
+    adjusted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="inventory_adjustments",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    @property
+    def delta(self) -> int:
+        return self.new_quantity - self.previous_quantity
+
+    def __str__(self):
+        return f"{self.variant.sku}: {self.previous_quantity} -> {self.new_quantity} ({self.reason})"

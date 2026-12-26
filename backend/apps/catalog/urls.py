@@ -34,6 +34,7 @@ urlpatterns = [
     path("admin/inventory/", views.admin_inventory),
     path("admin/inventory/analytics/", views.admin_inventory_analytics),
     path("admin/inventory/export/", views.admin_inventory_export),
+    path("admin/inventory/adjustments/", views.admin_inventory_adjustments),
     path("admin/inventory/<int:pk>/", views.admin_inventory_variant),
     path("admin/back-in-stock/", views.admin_back_in_stock_list),
     path("admin/collections/", views.admin_collections_view),

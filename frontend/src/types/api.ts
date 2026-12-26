@@ -437,6 +437,34 @@ export interface InventoryQueryParams {
   page_size?: number;
 }
 
+export type InventoryAdjustmentReason =
+  | "restock"
+  | "correction"
+  | "damage"
+  | "return"
+  | "shrinkage"
+  | "other";
+
+export interface InventoryAdjustment {
+  id: number;
+  variant_id: number;
+  sku: string;
+  product_id: number;
+  product_name: string;
+  color_name: string;
+  size_name: string;
+  previous_quantity: number;
+  new_quantity: number;
+  delta: number;
+  reason: InventoryAdjustmentReason;
+  reason_label: string;
+  note: string;
+  adjusted_by_id: number | null;
+  adjusted_by_name: string | null;
+  adjusted_by_email: string | null;
+  created_at: string;
+}
+
 // --- Settings / misc -------------------------------------------------------
 
 export interface StoreSettings {

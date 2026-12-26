@@ -23,6 +23,12 @@ export function getDB(): DBState {
       if (!db.seq.backInStock) {
         db.seq.backInStock = 100;
       }
+      if (!db.inventoryAdjustments) {
+        db.inventoryAdjustments = [];
+      }
+      if (!db.seq.inventoryAdjustment) {
+        db.seq.inventoryAdjustment = 100;
+      }
       return db;
     }
   } catch {

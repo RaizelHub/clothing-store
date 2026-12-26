@@ -15,7 +15,11 @@ import type { DBState, DBProduct, DBVariant, DBUser, DBCartItem, DBWishItem, DBO
 import { getDB, saveDB } from "./db";
 import { nextId } from "./seed";
 import { placeholderImage } from "@/lib/format";
-import { escapeCsvField, getStockStatus, STOCK_STATUS_LABELS } from "@/lib/inventory";
+import { ADJUSTMENT_REASON_LABELS, escapeCsvField, getStockStatus, STOCK_STATUS_LABELS } from "@/lib/inventory";
+import type {
+  InventoryAdjustment,
+  InventoryAdjustmentReason,
+} from "@/types/api";
 import type {
   Address,
   BackInStockStatus,
@@ -2583,18 +2587,129 @@ const routes: MockRoute[] = [
     },
   },
   {
+    method: "get",
+    pattern: /^\/admin\/inventory\/adjustments\/?$/,
+    handler: ({ db, me, query }) => {
+      if (!me) fail(401, { detail: "Authentication credentials were not provided." });
+      if (!me.is_staff) fail(403, { detail: "Staff only." });
+      let list = [...(db.inventoryAdjustments ?? [])].sort((a, b) =>
+        b.created_at.localeCompare(a.created_at) || b.id - a.id
+      );
+
+      const variantId = (query.get("variant_id") ?? "").trim();
+      if (/^\d+$/.test(variantId)) {
+        list = list.filter((a) => a.variant_id === Number(variantId));
+      }
+
+      const reason = (query.get("reason") ?? "").trim().toLowerCase();
+      if (reason && reason !== "all") {
+        list = list.filter((a) => a.reason === reason);
+      }
+
+      const q = (query.get("q") ?? "").trim().toLowerCase();
+      if (q) {
+        list = list.filter(
+          (a) =>
+            a.sku.toLowerCase().includes(q) ||
+            a.product_name.toLowerCase().includes(q) ||
+            a.note.toLowerCase().includes(q) ||
+            a.reason.toLowerCase().includes(q) ||
+            (a.adjusted_by_email ?? "").toLowerCase().includes(q)
+        );
+      }
+
+      const rawLimit = Number(query.get("limit") ?? 50);
+      const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.floor(rawLimit))) : 50;
+      return ok(200, list.slice(0, limit));
+    },
+  },
+  {
     method: "patch",
     pattern: /^\/admin\/inventory\/(\d+)\/?$/,
     handler: ({ db, me, body }, m) => {
-      if (!me?.is_staff) fail(403, { detail: "Staff only." });
-      const v = db.products.flatMap((p) => p.variants).find((vv) => vv.id === Number(m[1]));
-      if (!v) fail(404, { detail: "Not found." });
-      const prevStock = v.stock;
-      const nextStock = Math.max(0, Number(body.stock) || 0);
-      v.stock = nextStock;
-      const notifiedCount = notifyMockBackInStock(db, v.id, prevStock, nextStock);
-      saveDB();
-      return ok(200, { variant_id: v.id, stock: v.stock, notified_count: notifiedCount });
+      if (!me) fail(401, { detail: "Authentication credentials were not provided." });
+      if (!me.is_staff) fail(403, { detail: "Staff only." });
+
+      const rawStock = body.stock;
+      if (typeof rawStock === "boolean" || rawStock === null || rawStock === undefined || !Number.isInteger(Number(rawStock)) || String(rawStock).trim() === "") {
+        fail(400, { stock: ["A valid non-negative integer is required."] });
+      }
+      const nextStock = Number(rawStock);
+      if (nextStock < 0) fail(400, { stock: ["Stock cannot be negative."] });
+
+      const rawReason = String(body.reason ?? "correction").trim().toLowerCase() as InventoryAdjustmentReason;
+      if (!(rawReason in ADJUSTMENT_REASON_LABELS)) {
+        fail(400, { reason: ["Invalid adjustment reason."] });
+      }
+      const note = String(body.note ?? "").trim().slice(0, 300);
+
+      let matchedProduct: DBProduct | undefined;
+      let matchedVariant: DBVariant | undefined;
+      for (const p of db.products) {
+        const found = p.variants.find((vv) => vv.id === Number(m[1]));
+        if (found) {
+          matchedProduct = p;
+          matchedVariant = found;
+          break;
+        }
+      }
+      if (!matchedProduct || !matchedVariant) fail(404, { detail: "Not found." });
+
+      const prevStock = matchedVariant.stock;
+      if (body.expected_stock !== undefined && body.expected_stock !== null && String(body.expected_stock).trim() !== "") {
+        const expected = Number(body.expected_stock);
+        if (!Number.isInteger(expected) || expected < 0) {
+          fail(400, { expected_stock: ["A valid non-negative integer is required."] });
+        }
+        if (prevStock !== expected) {
+          fail(409, {
+            detail: `Stock was updated concurrently (expected ${expected}, found ${prevStock}). Please refresh and try again.`,
+            current_stock: prevStock,
+            expected_stock: expected,
+          });
+        }
+      }
+
+      let adjustment: InventoryAdjustment | null = null;
+      let notifiedCount = 0;
+      if (nextStock !== prevStock) {
+        matchedVariant.stock = nextStock;
+        if (!db.inventoryAdjustments) db.inventoryAdjustments = [];
+        if (!db.seq.inventoryAdjustment) db.seq.inventoryAdjustment = 100;
+        const colorName = db.colors.find((c) => c.id === matchedVariant!.color_id)?.name ?? "";
+        const sizeName = db.sizes.find((s) => s.id === matchedVariant!.size_id)?.name ?? "";
+        const fullName = `${me.first_name} ${me.last_name}`.trim();
+        adjustment = {
+          id: nextId(db.seq, "inventoryAdjustment"),
+          variant_id: matchedVariant.id,
+          sku: matchedVariant.sku,
+          product_id: matchedProduct.id,
+          product_name: matchedProduct.name,
+          color_name: colorName,
+          size_name: sizeName,
+          previous_quantity: prevStock,
+          new_quantity: nextStock,
+          delta: nextStock - prevStock,
+          reason: rawReason,
+          reason_label: ADJUSTMENT_REASON_LABELS[rawReason],
+          note,
+          adjusted_by_id: me.id,
+          adjusted_by_name: fullName || me.email,
+          adjusted_by_email: me.email,
+          created_at: new Date().toISOString(),
+        };
+        db.inventoryAdjustments.unshift(adjustment);
+        notifiedCount = notifyMockBackInStock(db, matchedVariant.id, prevStock, nextStock);
+        saveDB();
+      }
+
+      return ok(200, {
+        variant_id: matchedVariant.id,
+        previous_stock: prevStock,
+        stock: matchedVariant.stock,
+        notified_count: notifiedCount,
+        adjustment,
+      });
     },
   },
   {

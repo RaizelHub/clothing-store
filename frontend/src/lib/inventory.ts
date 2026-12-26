@@ -1,4 +1,22 @@
-import type { StockStatus } from "@/types/api";
+import type { InventoryAdjustmentReason, StockStatus } from "@/types/api";
+
+export const ADJUSTMENT_REASON_LABELS: Record<InventoryAdjustmentReason, string> = {
+  restock: "Restock",
+  correction: "Inventory count correction",
+  damage: "Damaged / defective",
+  return: "Customer return",
+  shrinkage: "Shrinkage / loss",
+  other: "Other",
+};
+
+export const ADJUSTMENT_REASON_OPTIONS: { value: InventoryAdjustmentReason; label: string }[] = [
+  { value: "restock", label: "Restock" },
+  { value: "correction", label: "Inventory count correction" },
+  { value: "damage", label: "Damaged / defective" },
+  { value: "return", label: "Customer return" },
+  { value: "shrinkage", label: "Shrinkage / loss" },
+  { value: "other", label: "Other" },
+];
 
 export const STOCK_STATUS_LABELS: Record<StockStatus, string> = {
   in_stock: "In stock",

@@ -7,6 +7,7 @@ import type {
   Collection,
   Color,
   Coupon,
+  InventoryAdjustment,
   Order,
   ProductImage,
   Review,
@@ -796,6 +797,7 @@ export function seedDB(): {
   coupons: Coupon[];
   reviews: DBReview[];
   backInStock: DBBackInStockSubscription[];
+  inventoryAdjustments: InventoryAdjustment[];
   newsletter: string[];
   settings: StoreSettings;
   refreshTokens: { token: string; user_id: number }[];
@@ -1321,6 +1323,7 @@ export function seedDB(): {
     coupons,
     reviews,
     backInStock: [] as DBBackInStockSubscription[],
+    inventoryAdjustments: [] as InventoryAdjustment[],
     newsletter: ["early@list.test", "field@notes.test"],
     settings: {
       store_name: "Studio",
@@ -1331,7 +1334,7 @@ export function seedDB(): {
       low_stock_threshold: 10,
     },
     refreshTokens: [],
-    seq: { order: 100, cartItem: 100, address: 100, wish: 100, coupon: 100, review: 100, product: 100, variant: 500, image: 500, user: 100, backInStock: 100 },
+    seq: { order: 100, cartItem: 100, address: 100, wish: 100, coupon: 100, review: 100, product: 100, variant: 500, image: 500, user: 100, backInStock: 100, inventoryAdjustment: 100 },
   };
 }
 
