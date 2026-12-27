@@ -28,10 +28,11 @@ A full-stack luxury minimalist apparel storefront and operations suite built wit
 - **Management Consoles**: Orders fulfillment & carrier tracking updates, Product & Responsive Gallery editor (Cloudinary or local storage with magic-byte/Pillow validation), Inventory Analytics & Low-Stock Monitoring (`/admin/inventory` — real-time variant KPIs, estimated stock value, configurable low-stock threshold defaulting to `10` units, search/filter/sort/pagination, inline stock adjustments triggering back-in-stock notifications, and formula-safe staff-only CSV export), Collections, Outfits, Coupons, Review Moderation, Customer CRM, and Store Settings.
 
 #### Inventory API Endpoints (Staff Only)
-- `GET /api/admin/inventory/` — Enriched variant inventory list supporting `q`, `status` (`in_stock` | `low_stock` | `out_of_stock`), `low=true`, `category`, `color`, `size`, `sort`, `threshold`, `page`, and `page_size`.
-- `GET /api/admin/inventory/analytics/` — Aggregated product count, variant count, total available stock, in-stock/low-stock/out-of-stock counts, and estimated retail inventory value (`price_override` → `sale_price` → `base_price`).
+- `GET /api/admin/inventory/` — Enriched variant inventory list supporting `q`, `status` (`in_stock` | `low_stock` | `out_of_stock`), `low=true`, `category`, `color`, `size`, `sort`, `threshold`, `page`, and `page_size`. Uses each variant's custom `low_stock_threshold` when set, falling back to `StoreSettings.low_stock_threshold` (default `10`). Indexed on `ProductVariant.sku` and `ProductVariant.stock`.
+- `GET /api/admin/inventory/analytics/` — Aggregated product count, variant count, total available stock, in-stock/low-stock/out-of-stock counts (honoring per-variant thresholds), and estimated retail inventory value (`price_override` → `sale_price` → `base_price`). Also surfaced in `/api/admin/stats/` for the Admin Dashboard.
 - `GET /api/admin/inventory/export/` — Formula-injection-safe UTF-8 CSV download of filtered inventory records with column headers, export date, and `X-Content-Type-Options: nosniff`.
-- `PATCH /api/admin/inventory/<variant_id>/` — Inline variant stock update (preserves checkout synchronization and back-in-stock subscriber notifications).
+- `GET /api/admin/inventory/adjustments/` — Immutable audit log of manual stock adjustments (previous quantity, new quantity, delta, reason, optional note, administrator, and timestamp) with `variant_id`, `reason`, `q`, and `limit` filters.
+- `PATCH /api/admin/inventory/<variant_id>/` — Concurrency-safe update (`select_for_update()` + optional `expected_stock` returning `409 Conflict` on stale writes) supporting `stock`, per-variant `low_stock_threshold` (`null` resets to store default), `reason`, and `note`. Records an `InventoryAdjustment` when stock changes and preserves back-in-stock subscriber notifications.
 
 ---
 

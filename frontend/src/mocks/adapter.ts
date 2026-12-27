@@ -835,8 +835,19 @@ function dashboardStats(db: DBState): DashboardStats {
   }
   const threshold = db.settings.low_stock_threshold;
   const allVariants = db.products.flatMap((p) => p.variants);
+  const totalAvailableStock = allVariants.reduce((sum, v) => sum + v.stock, 0);
   const outOfStockVariantsCount = allVariants.filter((v) => v.stock === 0).length;
-  const lowStockVariantsCount = allVariants.filter((v) => v.stock > 0 && v.stock <= threshold).length;
+  const lowStockVariantsCount = allVariants.filter((v) => v.stock > 0 && v.stock <= (v.low_stock_threshold ?? threshold)).length;
+  const inStockVariantsCount = allVariants.filter((v) => v.stock > (v.low_stock_threshold ?? threshold)).length;
+  const estimatedInventoryValueCents = db.products.reduce(
+    (sum, p) =>
+      sum +
+      p.variants.reduce(
+        (vs, v) => vs + v.stock * (v.price_override_cents ?? p.sale_price_cents ?? p.base_price_cents),
+        0
+      ),
+    0
+  );
 
   let outOfStockProductsCount = 0;
   let lowStockProductsCount = 0;
@@ -844,14 +855,14 @@ function dashboardStats(db: DBState): DashboardStats {
     const productTotalStock = p.variants.reduce((sum, v) => sum + v.stock, 0);
     if (productTotalStock === 0) {
       outOfStockProductsCount += 1;
-    } else if (p.variants.some((v) => v.stock <= threshold)) {
+    } else if (p.variants.some((v) => v.stock <= (v.low_stock_threshold ?? threshold))) {
       lowStockProductsCount += 1;
     }
   }
 
   const lowStock = db.products.flatMap((p) =>
     p.variants
-      .filter((v) => v.stock <= threshold)
+      .filter((v) => v.stock <= (v.low_stock_threshold ?? threshold))
       .map((v) => ({
         variant_id: v.id,
         product_id: p.id,
@@ -860,7 +871,7 @@ function dashboardStats(db: DBState): DashboardStats {
         color_name: db.colors.find((c) => c.id === v.color_id)?.name ?? "",
         size_name: db.sizes.find((s) => s.id === v.size_id)?.name ?? "",
         stock: v.stock,
-        threshold,
+        threshold: v.low_stock_threshold ?? threshold,
         is_out_of_stock: v.stock === 0,
       }))
   );
@@ -882,6 +893,11 @@ function dashboardStats(db: DBState): DashboardStats {
       .slice(0, 5)
       .map(([name, v]) => ({ name, units: v.units, revenue: centsToStr(v.revenue) })),
     low_stock_threshold: threshold,
+    total_products: db.products.length,
+    total_variants: allVariants.length,
+    total_available_stock: totalAvailableStock,
+    in_stock_variants_count: inStockVariantsCount,
+    estimated_inventory_value: centsToStr(estimatedInventoryValueCents),
     low_stock_variants_count: lowStockVariantsCount,
     out_of_stock_variants_count: outOfStockVariantsCount,
     low_stock_products_count: lowStockProductsCount,
@@ -894,13 +910,14 @@ function dashboardStats(db: DBState): DashboardStats {
 
 function buildMockInventoryRows(db: DBState, query: URLSearchParams) {
   const rawThreshold = query.get("threshold");
-  let threshold = db.settings.low_stock_threshold;
-  if (rawThreshold !== null && rawThreshold.trim() !== "") {
+  const hasOverride = rawThreshold !== null && rawThreshold.trim() !== "";
+  let defaultThreshold = db.settings.low_stock_threshold;
+  if (hasOverride) {
     const parsed = Number(rawThreshold);
     if (!Number.isInteger(parsed) || parsed < 0) {
       fail(400, { threshold: ["Low-stock threshold must be a non-negative integer."] });
     }
-    threshold = parsed;
+    defaultThreshold = parsed;
   }
 
   let rows = db.products.flatMap((p) => {
@@ -909,7 +926,8 @@ function buildMockInventoryRows(db: DBState, query: URLSearchParams) {
       const col = db.colors.find((c) => c.id === v.color_id);
       const sz = db.sizes.find((s) => s.id === v.size_id);
       const unitCents = v.price_override_cents ?? p.sale_price_cents ?? p.base_price_cents;
-      const status = getStockStatus(v.stock, threshold);
+      const effThreshold = hasOverride ? defaultThreshold : (v.low_stock_threshold ?? defaultThreshold);
+      const status = getStockStatus(v.stock, effThreshold);
       return {
         variant_id: v.id,
         sku: v.sku,
@@ -929,8 +947,9 @@ function buildMockInventoryRows(db: DBState, query: URLSearchParams) {
         stock: v.stock,
         status,
         status_rank: status === "out_of_stock" ? 0 : status === "low_stock" ? 1 : 2,
-        low: v.stock <= threshold,
-        threshold,
+        low: v.stock <= effThreshold,
+        low_stock_threshold: v.low_stock_threshold ?? null,
+        threshold: effThreshold,
         active_waitlist_count: db.backInStock.filter((s) => s.variant_id === v.id && s.status === "active").length,
         notified_waitlist_count: db.backInStock.filter((s) => s.variant_id === v.id && s.status === "notified").length,
       };
@@ -1019,7 +1038,7 @@ function buildMockInventoryRows(db: DBState, query: URLSearchParams) {
   });
 
   const cleanRows = rows.map(({ price_cents: _pc, size_sort_order: _ss, status_rank: _sr, ...rest }) => rest);
-  return { rows: cleanRows, threshold };
+  return { rows: cleanRows, threshold: defaultThreshold };
 }
 
 // --- route registry --------------------------------------------------------
@@ -2444,8 +2463,9 @@ const routes: MockRoute[] = [
       if (!me) fail(401, { detail: "Authentication credentials were not provided." });
       if (!me.is_staff) fail(403, { detail: "Staff only." });
       const rawThreshold = query.get("threshold");
+      const hasOverride = rawThreshold !== null && rawThreshold.trim() !== "";
       let threshold = db.settings.low_stock_threshold;
-      if (rawThreshold !== null && rawThreshold.trim() !== "") {
+      if (hasOverride) {
         const parsed = Number(rawThreshold);
         if (!Number.isInteger(parsed) || parsed < 0) {
           fail(400, { threshold: ["Low-stock threshold must be a non-negative integer."] });
@@ -2471,7 +2491,8 @@ const routes: MockRoute[] = [
           productStock += v.stock;
           const unitCents = v.price_override_cents ?? p.sale_price_cents ?? p.base_price_cents;
           estimatedInventoryValueCents += v.stock * unitCents;
-          const st = getStockStatus(v.stock, threshold);
+          const effThreshold = hasOverride ? threshold : (v.low_stock_threshold ?? threshold);
+          const st = getStockStatus(v.stock, effThreshold);
           if (st === "out_of_stock") {
             outOfStockVariantsCount += 1;
             hasAlert = true;
@@ -2510,7 +2531,7 @@ const routes: MockRoute[] = [
     handler: ({ db, me, query }) => {
       if (!me) fail(401, { detail: "Authentication credentials were not provided." });
       if (!me.is_staff) fail(403, { detail: "Staff only." });
-      const { rows, threshold } = buildMockInventoryRows(db, query);
+      const { rows } = buildMockInventoryRows(db, query);
       const now = new Date();
       const exportDate = now.toISOString().replace("T", " ").slice(0, 19) + " UTC";
       const headers = [
@@ -2541,7 +2562,7 @@ const routes: MockRoute[] = [
             String(r.stock),
             escapeCsvField(r.stock_value),
             escapeCsvField(STOCK_STATUS_LABELS[r.status]),
-            String(threshold),
+            String(r.threshold),
             escapeCsvField(exportDate),
           ].join(",")
         );
@@ -2630,12 +2651,33 @@ const routes: MockRoute[] = [
       if (!me) fail(401, { detail: "Authentication credentials were not provided." });
       if (!me.is_staff) fail(403, { detail: "Staff only." });
 
-      const rawStock = body.stock;
-      if (typeof rawStock === "boolean" || rawStock === null || rawStock === undefined || !Number.isInteger(Number(rawStock)) || String(rawStock).trim() === "") {
-        fail(400, { stock: ["A valid non-negative integer is required."] });
+      const hasStock = Object.prototype.hasOwnProperty.call(body, "stock");
+      const hasThreshold = Object.prototype.hasOwnProperty.call(body, "low_stock_threshold");
+      if (!hasStock && !hasThreshold) {
+        fail(400, { detail: ["Provide stock and/or low_stock_threshold to update."] });
       }
-      const nextStock = Number(rawStock);
-      if (nextStock < 0) fail(400, { stock: ["Stock cannot be negative."] });
+
+      let nextStock: number | null = null;
+      if (hasStock) {
+        const rawStock = body.stock;
+        if (typeof rawStock === "boolean" || rawStock === null || rawStock === undefined || !Number.isInteger(Number(rawStock)) || String(rawStock).trim() === "") {
+          fail(400, { stock: ["A valid non-negative integer is required."] });
+        }
+        nextStock = Number(rawStock);
+        if (nextStock < 0) fail(400, { stock: ["Stock cannot be negative."] });
+      }
+
+      let nextVariantThreshold: number | null = null;
+      if (hasThreshold) {
+        const rawVt = body.low_stock_threshold;
+        if (rawVt === null || rawVt === undefined || String(rawVt).trim() === "") {
+          nextVariantThreshold = null;
+        } else if (typeof rawVt === "boolean" || !Number.isInteger(Number(rawVt)) || Number(rawVt) < 0) {
+          fail(400, { low_stock_threshold: ["Low-stock threshold must be a non-negative integer."] });
+        } else {
+          nextVariantThreshold = Number(rawVt);
+        }
+      }
 
       const rawReason = String(body.reason ?? "correction").trim().toLowerCase() as InventoryAdjustmentReason;
       if (!(rawReason in ADJUSTMENT_REASON_LABELS)) {
@@ -2672,7 +2714,10 @@ const routes: MockRoute[] = [
 
       let adjustment: InventoryAdjustment | null = null;
       let notifiedCount = 0;
-      if (nextStock !== prevStock) {
+      const stockChanged = hasStock && nextStock !== null && nextStock !== prevStock;
+      const thresholdChanged = hasThreshold && (matchedVariant.low_stock_threshold ?? null) !== nextVariantThreshold;
+
+      if (stockChanged && nextStock !== null) {
         matchedVariant.stock = nextStock;
         if (!db.inventoryAdjustments) db.inventoryAdjustments = [];
         if (!db.seq.inventoryAdjustment) db.seq.inventoryAdjustment = 100;
@@ -2700,6 +2745,11 @@ const routes: MockRoute[] = [
         };
         db.inventoryAdjustments.unshift(adjustment);
         notifiedCount = notifyMockBackInStock(db, matchedVariant.id, prevStock, nextStock);
+      }
+      if (thresholdChanged) {
+        matchedVariant.low_stock_threshold = nextVariantThreshold;
+      }
+      if (stockChanged || thresholdChanged) {
         saveDB();
       }
 
@@ -2707,6 +2757,8 @@ const routes: MockRoute[] = [
         variant_id: matchedVariant.id,
         previous_stock: prevStock,
         stock: matchedVariant.stock,
+        low_stock_threshold: matchedVariant.low_stock_threshold ?? null,
+        threshold: matchedVariant.low_stock_threshold ?? db.settings.low_stock_threshold,
         notified_count: notifiedCount,
         adjustment,
       });

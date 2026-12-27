@@ -822,26 +822,24 @@ def admin_stats(request):
     settings_obj = StoreSettings.get_solo()
     threshold = settings_obj.low_stock_threshold
 
-    variant_stock_agg = ProductVariant.objects.aggregate(
-        oos=Count("id", filter=Q(stock=0)),
-        low=Count("id", filter=Q(stock__gt=0, stock__lte=threshold)),
-    )
-    out_of_stock_variants_count = variant_stock_agg["oos"]
-    low_stock_variants_count = variant_stock_agg["low"]
+    from django.db.models import IntegerField, Value
+    from apps.catalog.inventory_service import compute_inventory_analytics
 
-    product_stock_rows = list(
-        Product.objects.annotate(
-            total_stock=Coalesce(Sum("variants__stock"), 0),
-            alert_var_count=Count("variants", filter=Q(variants__stock__lte=threshold)),
-        ).values("total_stock", "alert_var_count")
-    )
-    out_of_stock_products_count = sum(1 for r in product_stock_rows if r["total_stock"] == 0)
-    low_stock_products_count = sum(
-        1 for r in product_stock_rows if r["total_stock"] > 0 and r["alert_var_count"] > 0
-    )
+    inv_analytics = compute_inventory_analytics(settings_obj.currency, threshold)
+    low_stock_variants_count = inv_analytics["low_stock_variants_count"]
+    out_of_stock_variants_count = inv_analytics["out_of_stock_variants_count"]
+    low_stock_products_count = inv_analytics["low_stock_products_count"]
+    out_of_stock_products_count = inv_analytics["out_of_stock_products_count"]
 
     alert_variants = (
-        ProductVariant.objects.filter(stock__lte=threshold)
+        ProductVariant.objects.annotate(
+            effective_threshold_db=Coalesce(
+                "low_stock_threshold",
+                Value(threshold),
+                output_field=IntegerField(),
+            )
+        )
+        .filter(stock__lte=F("effective_threshold_db"))
         .select_related("product", "color", "size")
         .order_by("stock", "id")[:50]
     )
@@ -854,7 +852,7 @@ def admin_stats(request):
             "color_name": v.color.name,
             "size_name": v.size.name,
             "stock": v.stock,
-            "threshold": threshold,
+            "threshold": v.effective_threshold_db,
             "is_out_of_stock": v.stock == 0,
         }
         for v in alert_variants
@@ -883,6 +881,11 @@ def admin_stats(request):
             "orders_by_status": status_counts,
             "top_products": top,
             "low_stock_threshold": threshold,
+            "total_products": inv_analytics["total_products"],
+            "total_variants": inv_analytics["total_variants"],
+            "total_available_stock": inv_analytics["total_available_stock"],
+            "in_stock_variants_count": inv_analytics["in_stock_variants_count"],
+            "estimated_inventory_value": inv_analytics["estimated_inventory_value"],
             "low_stock_variants_count": low_stock_variants_count,
             "out_of_stock_variants_count": out_of_stock_variants_count,
             "low_stock_products_count": low_stock_products_count,

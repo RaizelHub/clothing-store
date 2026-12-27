@@ -958,8 +958,10 @@ def admin_product_images_reorder(request, product_id):
 def admin_inventory(request):
     _require_staff(request)
     settings_obj = StoreSettings.get_solo()
-    threshold = parse_threshold(request.query_params.get("threshold"), settings_obj.low_stock_threshold)
-    qs = build_inventory_queryset(request.query_params, threshold)
+    raw_threshold = request.query_params.get("threshold")
+    use_override = raw_threshold is not None and str(raw_threshold).strip() != ""
+    threshold = parse_threshold(raw_threshold, settings_obj.low_stock_threshold)
+    qs = build_inventory_queryset(request.query_params, threshold, use_override=use_override)
 
     if "page" in request.query_params or "page_size" in request.query_params:
         try:
@@ -999,16 +1001,20 @@ def admin_inventory(request):
 def admin_inventory_analytics(request):
     _require_staff(request)
     settings_obj = StoreSettings.get_solo()
-    threshold = parse_threshold(request.query_params.get("threshold"), settings_obj.low_stock_threshold)
-    return Response(compute_inventory_analytics(settings_obj.currency, threshold))
+    raw_threshold = request.query_params.get("threshold")
+    use_override = raw_threshold is not None and str(raw_threshold).strip() != ""
+    threshold = parse_threshold(raw_threshold, settings_obj.low_stock_threshold)
+    return Response(compute_inventory_analytics(settings_obj.currency, threshold, use_override=use_override))
 
 
 @api_view(["GET"])
 def admin_inventory_export(request):
     _require_staff(request)
     settings_obj = StoreSettings.get_solo()
-    threshold = parse_threshold(request.query_params.get("threshold"), settings_obj.low_stock_threshold)
-    qs = build_inventory_queryset(request.query_params, threshold)
+    raw_threshold = request.query_params.get("threshold")
+    use_override = raw_threshold is not None and str(raw_threshold).strip() != ""
+    threshold = parse_threshold(raw_threshold, settings_obj.low_stock_threshold)
+    qs = build_inventory_queryset(request.query_params, threshold, use_override=use_override)
     rows = [serialize_inventory_variant(v, threshold) for v in qs]
     now = timezone.now()
     csv_body = "\ufeff" + render_inventory_csv(rows, settings_obj.currency, threshold, exported_at=now)
@@ -1081,7 +1087,20 @@ def admin_inventory_adjustments(request):
 @api_view(["PATCH"])
 def admin_inventory_variant(request, pk):
     _require_staff(request)
-    stock = _parse_strict_non_negative_int(request.data.get("stock"), "stock")
+    has_stock = "stock" in request.data
+    has_threshold = "low_stock_threshold" in request.data
+    if not has_stock and not has_threshold:
+        raise ValidationError({"detail": ["Provide stock and/or low_stock_threshold to update."]})
+
+    stock = _parse_strict_non_negative_int(request.data.get("stock"), "stock") if has_stock else None
+
+    new_variant_threshold = None
+    if has_threshold:
+        raw_vt = request.data.get("low_stock_threshold")
+        if raw_vt is None or str(raw_vt).strip() == "":
+            new_variant_threshold = None
+        else:
+            new_variant_threshold = _parse_strict_non_negative_int(raw_vt, "low_stock_threshold")
 
     expected_stock_raw = request.data.get("expected_stock")
     expected_stock = None
@@ -1094,6 +1113,7 @@ def admin_inventory_variant(request, pk):
         raise ValidationError({"reason": [f"Invalid adjustment reason. Choose from: {', '.join(valid_reasons.keys())}."]})
 
     note = str(request.data.get("note") or "").strip()[:300]
+    default_threshold = StoreSettings.get_solo().low_stock_threshold
 
     with transaction.atomic():
         v = (
@@ -1116,10 +1136,12 @@ def admin_inventory_variant(request, pk):
                 status=status.HTTP_409_CONFLICT,
             )
 
+        update_fields: list[str] = []
         adjustment = None
-        if stock != previous_stock:
+        stock_changed = has_stock and stock is not None and stock != previous_stock
+        if stock_changed:
             v.stock = stock
-            v.save(update_fields=["stock"])
+            update_fields.append("stock")
             adjustment = InventoryAdjustment.objects.create(
                 variant=v,
                 previous_quantity=previous_stock,
@@ -1129,12 +1151,21 @@ def admin_inventory_variant(request, pk):
                 adjusted_by=request.user,
             )
 
-    notified_count = notify_variant_back_in_stock(v, previous_stock) if stock != previous_stock else 0
+        if has_threshold and v.low_stock_threshold != new_variant_threshold:
+            v.low_stock_threshold = new_variant_threshold
+            update_fields.append("low_stock_threshold")
+
+        if update_fields:
+            v.save(update_fields=update_fields)
+
+    notified_count = notify_variant_back_in_stock(v, previous_stock) if stock_changed else 0
     return Response(
         {
             "variant_id": v.pk,
             "previous_stock": previous_stock,
             "stock": v.stock,
+            "low_stock_threshold": v.low_stock_threshold,
+            "threshold": v.effective_low_stock_threshold(default_threshold),
             "notified_count": notified_count,
             "adjustment": InventoryAdjustmentSerializer(adjustment).data if adjustment else None,
         }

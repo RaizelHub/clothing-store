@@ -24,6 +24,7 @@ export interface DBVariant {
   size_id: number;
   price_override_cents: number | null;
   stock: number;
+  low_stock_threshold?: number | null;
 }
 
 export interface DBProduct {

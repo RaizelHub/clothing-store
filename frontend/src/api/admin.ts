@@ -252,6 +252,7 @@ export interface InventoryRow {
   stock: number;
   status: StockStatus;
   low: boolean;
+  low_stock_threshold?: number | null;
   threshold: number;
   active_waitlist_count?: number;
   notified_waitlist_count?: number;
@@ -320,7 +321,8 @@ export async function exportInventoryCsv(params?: InventoryQueryParams): Promise
 }
 
 export interface UpdateInventoryPayload {
-  stock: number;
+  stock?: number;
+  low_stock_threshold?: number | null;
   expected_stock?: number;
   reason?: InventoryAdjustmentReason;
   note?: string;
@@ -330,6 +332,8 @@ export interface UpdateInventoryResult {
   variant_id: number;
   previous_stock?: number;
   stock: number;
+  low_stock_threshold?: number | null;
+  threshold?: number;
   notified_count?: number;
   adjustment?: InventoryAdjustment | null;
 }

@@ -66,6 +66,7 @@ export function InventoryPage() {
 
   const [adjustingRow, setAdjustingRow] = useState<InventoryRow | null>(null);
   const [draftStock, setDraftStock] = useState("");
+  const [draftVariantThreshold, setDraftVariantThreshold] = useState("");
   const [draftReason, setDraftReason] = useState<InventoryAdjustmentReason>("correction");
   const [draftNote, setDraftNote] = useState("");
   const [adjustError, setAdjustError] = useState<string | null>(null);
@@ -128,12 +129,14 @@ export function InventoryPage() {
     mutationFn: (payload: {
       id: number;
       stock: number;
+      low_stock_threshold: number | null;
       expected_stock: number;
       reason: InventoryAdjustmentReason;
       note: string;
     }) =>
       updateInventory(payload.id, {
         stock: payload.stock,
+        low_stock_threshold: payload.low_stock_threshold,
         expected_stock: payload.expected_stock,
         reason: payload.reason,
         note: payload.note,
@@ -152,7 +155,10 @@ export function InventoryPage() {
           text: `Stock adjusted from ${res.adjustment.previous_quantity} to ${res.stock} (${res.adjustment.reason_label}).`,
         });
       } else {
-        setNotice({ tone: "success", text: `No change — stock remains ${res.stock}.` });
+        setNotice({
+          tone: "success",
+          text: `Variant threshold saved (${res.low_stock_threshold !== null && res.low_stock_threshold !== undefined ? `custom ≤ ${res.low_stock_threshold}` : `default ≤ ${res.threshold ?? activeThreshold}`}).`,
+        });
       }
       queryClient.invalidateQueries({ queryKey: ["admin", "inventory"] });
       queryClient.invalidateQueries({ queryKey: ["admin", "stats"] });
@@ -625,6 +631,11 @@ export function InventoryPage() {
                         onClick={() => {
                           setAdjustingRow(r);
                           setDraftStock(String(r.stock));
+                          setDraftVariantThreshold(
+                            r.low_stock_threshold !== null && r.low_stock_threshold !== undefined
+                              ? String(r.low_stock_threshold)
+                              : ""
+                          );
                           setDraftReason(r.stock === 0 ? "restock" : "correction");
                           setDraftNote("");
                           setAdjustError(null);
@@ -643,7 +654,17 @@ export function InventoryPage() {
                       </button>
                     </td>
                     <td className="px-4 py-2.5 whitespace-nowrap">
-                      <StockStatusLabel status={r.status} />
+                      <div className="flex items-center gap-1.5">
+                        <StockStatusLabel status={r.status} />
+                        {r.low_stock_threshold !== null && r.low_stock_threshold !== undefined && (
+                          <span
+                            className="font-mono text-[10px] text-stone-400"
+                            title={`Custom low-stock threshold: ≤ ${r.low_stock_threshold}`}
+                          >
+                            ≤{r.low_stock_threshold}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-4 py-2.5 font-mono text-xs whitespace-nowrap">
                       {activeCount > 0 ? (
@@ -907,9 +928,19 @@ export function InventoryPage() {
                 setAdjustError("Enter a valid non-negative whole number.");
                 return;
               }
+              let parsedThreshold: number | null = null;
+              if (draftVariantThreshold.trim() !== "") {
+                const t = Number(draftVariantThreshold);
+                if (!Number.isInteger(t) || t < 0) {
+                  setAdjustError("Custom low-stock threshold must be a non-negative whole number (or blank for default).");
+                  return;
+                }
+                parsedThreshold = t;
+              }
               saveStock.mutate({
                 id: adjustingRow.variant_id,
                 stock: parsed,
+                low_stock_threshold: parsedThreshold,
                 expected_stock: adjustingRow.stock,
                 reason: draftReason,
                 note: draftNote.trim(),
@@ -926,17 +957,31 @@ export function InventoryPage() {
               </p>
             </div>
 
-            <Field label="New quantity">
-              <Input
-                autoFocus
-                type="number"
-                min="0"
-                step="1"
-                value={draftStock}
-                onChange={(e) => setDraftStock(e.target.value)}
-                className="font-mono"
-              />
-            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="New quantity">
+                <Input
+                  autoFocus
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={draftStock}
+                  onChange={(e) => setDraftStock(e.target.value)}
+                  className="font-mono"
+                />
+              </Field>
+
+              <Field label="Low-stock ≤" optional>
+                <Input
+                  type="number"
+                  min="0"
+                  step="1"
+                  placeholder={`Default (${activeThreshold})`}
+                  value={draftVariantThreshold}
+                  onChange={(e) => setDraftVariantThreshold(e.target.value)}
+                  className="font-mono"
+                />
+              </Field>
+            </div>
 
             <Field label="Reason">
               <select

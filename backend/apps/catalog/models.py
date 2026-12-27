@@ -68,17 +68,21 @@ class Product(models.Model):
 
 class ProductVariant(models.Model):
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="variants")
-    sku = models.CharField(max_length=40)
+    sku = models.CharField(max_length=40, db_index=True)
     color = models.ForeignKey(Color, on_delete=models.PROTECT, related_name="variants")
     size = models.ForeignKey(Size, on_delete=models.PROTECT, related_name="variants")
     price_override = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
-    stock = models.PositiveIntegerField(default=0)
+    stock = models.PositiveIntegerField(default=0, db_index=True)
+    low_stock_threshold = models.PositiveIntegerField(null=True, blank=True)
 
     class Meta:
         ordering = ["id"]
         constraints = [
             models.UniqueConstraint(fields=["product", "color", "size"], name="uniq_product_variant")
         ]
+
+    def effective_low_stock_threshold(self, default_threshold: int) -> int:
+        return self.low_stock_threshold if self.low_stock_threshold is not None else default_threshold
 
     def effective_price(self):
         return self.price_override or self.product.sale_price or self.product.base_price

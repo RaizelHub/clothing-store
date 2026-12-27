@@ -136,4 +136,10 @@ for (const token of [
 }
 console.log("✔ Inventory adjustment audit log & optimistic concurrency checks passed.");
 
+// 8. Verify per-variant low-stock threshold override support
+assert(adminApi.includes("low_stock_threshold?: number | null;"), "InventoryRow/UpdateInventoryPayload must include optional low_stock_threshold");
+assert(inventoryPage.includes("draftVariantThreshold"), "Inventory.tsx must support editing per-variant low-stock thresholds");
+assert(adapter.includes("v.low_stock_threshold ?? defaultThreshold"), "Mock adapter must fall back from per-variant threshold to global default");
+console.log("✔ Per-variant low-stock threshold override checks passed.");
+
 console.log("\n🎉 All Inventory Analytics & Low-Stock Monitoring assertions passed successfully!");

@@ -217,7 +217,7 @@ export function Dashboard() {
       {/* Inventory alerts (Out of stock & Low stock) */}
       <section>
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <h2
               className={cn(
                 "text-xs uppercase tracking-widest",
@@ -227,8 +227,12 @@ export function Dashboard() {
               Inventory alerts
             </h2>
             <span className="text-[11px] font-mono text-stone-400">
-              Threshold ≤ {stats.low_stock_threshold} · {stats.out_of_stock_variants_count} out of stock ·{" "}
-              {stats.low_stock_variants_count} low stock
+              {stats.total_products !== undefined && stats.total_variants !== undefined && stats.total_available_stock !== undefined
+                ? `${formatCount(stats.total_products)} products · ${formatCount(stats.total_variants)} variants · ${formatCount(stats.total_available_stock)} units · `
+                : ""}
+              {stats.estimated_inventory_value ? `Est. ${formatMoney(stats.estimated_inventory_value, currency)} · ` : ""}
+              Default threshold ≤ {stats.low_stock_threshold} · {stats.out_of_stock_variants_count} out ·{" "}
+              {stats.low_stock_variants_count} low
             </span>
           </div>
           <Link to="/admin/inventory?low=true" className="text-xs uppercase tracking-widest text-stone-500 hover:text-ink">

@@ -102,23 +102,35 @@ def _effective_price_expr():
     )
 
 
-def build_inventory_queryset(params, threshold: int) -> QuerySet[ProductVariant]:
+def _effective_threshold_expr(default_threshold: int, use_override: bool = False):
+    if use_override:
+        return Value(default_threshold, output_field=IntegerField())
+    return Coalesce(
+        "low_stock_threshold",
+        Value(default_threshold),
+        output_field=IntegerField(),
+    )
+
+
+def build_inventory_queryset(params, threshold: int, use_override: bool = False) -> QuerySet[ProductVariant]:
     """
     Build a single query-efficient ProductVariant queryset with effective price,
-    line value, waitlist counts, filters, and whitelisted sorting applied.
+    effective per-variant threshold, line value, waitlist counts, filters, and sorting.
     """
     effective_price = _effective_price_expr()
+    effective_threshold = _effective_threshold_expr(threshold, use_override=use_override)
     qs = (
         ProductVariant.objects.select_related("product", "product__category", "color", "size")
         .annotate(
             effective_price_db=effective_price,
+            effective_threshold_db=effective_threshold,
             stock_value_db=ExpressionWrapper(
                 F("stock") * effective_price,
                 output_field=DecimalField(max_digits=14, decimal_places=2),
             ),
             status_rank=Case(
                 When(stock=0, then=Value(0)),
-                When(stock__gt=0, stock__lte=threshold, then=Value(1)),
+                When(stock__gt=0, stock__lte=F("effective_threshold_db"), then=Value(1)),
                 default=Value(2),
                 output_field=IntegerField(),
             ),
@@ -148,11 +160,11 @@ def build_inventory_queryset(params, threshold: int) -> QuerySet[ProductVariant]
     if status_filter == STOCK_STATUS_OUT_OF_STOCK:
         qs = qs.filter(stock=0)
     elif status_filter == STOCK_STATUS_LOW_STOCK:
-        qs = qs.filter(stock__gt=0, stock__lte=threshold)
+        qs = qs.filter(stock__gt=0, stock__lte=F("effective_threshold_db"))
     elif status_filter == STOCK_STATUS_IN_STOCK:
-        qs = qs.filter(stock__gt=threshold)
+        qs = qs.filter(stock__gt=F("effective_threshold_db"))
     elif low_only:
-        qs = qs.filter(stock__lte=threshold)
+        qs = qs.filter(stock__lte=F("effective_threshold_db"))
 
     category = (params.get("category") or "").strip()
     if category and category != "all":
@@ -180,7 +192,7 @@ def build_inventory_queryset(params, threshold: int) -> QuerySet[ProductVariant]
     return qs.order_by(*order_fields)
 
 
-def serialize_inventory_variant(v: ProductVariant, threshold: int) -> dict:
+def serialize_inventory_variant(v: ProductVariant, default_threshold: int) -> dict:
     """Convert an annotated ProductVariant into an inventory row dictionary."""
     price_dec = getattr(v, "effective_price_db", None)
     if price_dec is None:
@@ -188,7 +200,10 @@ def serialize_inventory_variant(v: ProductVariant, threshold: int) -> dict:
     stock_val = getattr(v, "stock_value_db", None)
     if stock_val is None:
         stock_val = Decimal(v.stock) * price_dec
-    st = get_stock_status(v.stock, threshold)
+    eff_threshold = getattr(v, "effective_threshold_db", None)
+    if eff_threshold is None:
+        eff_threshold = v.effective_low_stock_threshold(default_threshold)
+    st = get_stock_status(v.stock, eff_threshold)
     return {
         "variant_id": v.id,
         "sku": v.sku,
@@ -205,25 +220,28 @@ def serialize_inventory_variant(v: ProductVariant, threshold: int) -> dict:
         "stock_value": to_str(stock_val),
         "stock": v.stock,
         "status": st,
-        "low": v.stock <= threshold,
-        "threshold": threshold,
+        "low": v.stock <= eff_threshold,
+        "low_stock_threshold": v.low_stock_threshold,
+        "threshold": eff_threshold,
         "active_waitlist_count": getattr(v, "active_waitlist_count", 0),
         "notified_waitlist_count": getattr(v, "notified_waitlist_count", 0),
     }
 
 
-def compute_inventory_analytics(currency: str, threshold: int) -> dict:
-    """Compute real-time inventory KPIs directly from database aggregates."""
+def compute_inventory_analytics(currency: str, threshold: int, use_override: bool = False) -> dict:
+    """Compute real-time inventory KPIs directly from database aggregates honoring per-variant thresholds."""
     effective_price = _effective_price_expr()
+    effective_threshold = _effective_threshold_expr(threshold, use_override=use_override)
 
     total_products = Product.objects.count()
     variant_agg = ProductVariant.objects.annotate(
         effective_price_db=effective_price,
+        effective_threshold_db=effective_threshold,
     ).aggregate(
         total_variants=Count("id"),
         total_available_stock=Coalesce(Sum("stock"), 0),
-        in_stock_variants_count=Count("id", filter=Q(stock__gt=threshold)),
-        low_stock_variants_count=Count("id", filter=Q(stock__gt=0, stock__lte=threshold)),
+        in_stock_variants_count=Count("id", filter=Q(stock__gt=F("effective_threshold_db"))),
+        low_stock_variants_count=Count("id", filter=Q(stock__gt=0, stock__lte=F("effective_threshold_db"))),
         out_of_stock_variants_count=Count("id", filter=Q(stock=0)),
         estimated_inventory_value=Coalesce(
             Sum(
@@ -237,10 +255,15 @@ def compute_inventory_analytics(currency: str, threshold: int) -> dict:
         ),
     )
 
+    product_threshold_expr = (
+        Value(threshold, output_field=IntegerField())
+        if use_override
+        else Coalesce("variants__low_stock_threshold", Value(threshold), output_field=IntegerField())
+    )
     product_stock_rows = list(
         Product.objects.annotate(
             total_stock=Coalesce(Sum("variants__stock"), 0),
-            alert_var_count=Count("variants", filter=Q(variants__stock__lte=threshold)),
+            alert_var_count=Count("variants", filter=Q(variants__stock__lte=product_threshold_expr)),
         ).values("total_stock", "alert_var_count")
     )
     out_of_stock_products_count = sum(1 for r in product_stock_rows if r["total_stock"] == 0)
@@ -298,7 +321,7 @@ def render_inventory_csv(rows: list[dict], currency: str, threshold: int, export
                 row["stock"],
                 sanitize_csv_cell(row["stock_value"]),
                 sanitize_csv_cell(status_label),
-                threshold,
+                row["threshold"],
                 export_date,
             ]
         )

@@ -33,7 +33,11 @@ console.log("✔ types/api.ts contains complete DashboardStats & LowStockVariant
 const adapter = fs.readFileSync(path.join(__dirname, "src", "mocks", "adapter.ts"), "utf-8");
 assert(adapter.includes("invalidPaymentStatuses"), "Mock adapter must exclude failed/cancelled/refunded/expired payment_status from revenue");
 assert(adapter.includes("orders_30d: recentPaid.length"), "Mock adapter orders_30d must align with paid revenue window");
-assert(adapter.includes("v.stock > 0 && v.stock <= threshold"), "Mock adapter must keep low-stock disjoint from out-of-stock");
+assert(
+  adapter.includes("v.stock > 0 && v.stock <= (v.low_stock_threshold ?? threshold)") ||
+    adapter.includes("v.stock > 0 && v.stock <= threshold"),
+  "Mock adapter must keep low-stock disjoint from out-of-stock"
+);
 assert(adapter.includes("outOfStockVariantsCount"), "Mock adapter must count out-of-stock variants");
 assert(adapter.includes("payment_status:"), "Mock adapter orderShape must expose payment_status");
 console.log("✔ Mock adapter implements metric accuracy & backend parity.");

@@ -380,6 +380,7 @@ class InventoryRowSerializer(serializers.Serializer):
     stock = serializers.IntegerField()
     status = serializers.CharField()
     low = serializers.BooleanField()
+    low_stock_threshold = serializers.IntegerField(allow_null=True)
     threshold = serializers.IntegerField()
     active_waitlist_count = serializers.IntegerField(default=0)
     notified_waitlist_count = serializers.IntegerField(default=0)

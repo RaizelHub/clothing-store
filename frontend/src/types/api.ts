@@ -387,6 +387,11 @@ export interface DashboardStats {
   orders_by_status: Record<OrderStatus, number>;
   top_products: { name: string; units: number; revenue: string }[];
   low_stock_threshold: number;
+  total_products?: number;
+  total_variants?: number;
+  total_available_stock?: number;
+  in_stock_variants_count?: number;
+  estimated_inventory_value?: string;
   low_stock_variants_count: number;
   out_of_stock_variants_count: number;
   low_stock_products_count: number;
