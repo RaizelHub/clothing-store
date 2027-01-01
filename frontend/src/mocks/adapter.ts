@@ -15,10 +15,17 @@ import type { DBState, DBProduct, DBVariant, DBUser, DBCartItem, DBWishItem, DBO
 import { getDB, saveDB } from "./db";
 import { nextId } from "./seed";
 import { placeholderImage } from "@/lib/format";
-import { ADJUSTMENT_REASON_LABELS, escapeCsvField, getStockStatus, STOCK_STATUS_LABELS } from "@/lib/inventory";
+import {
+  ADJUSTMENT_REASON_LABELS,
+  escapeCsvField,
+  getStockStatus,
+  MOVEMENT_TYPE_LABELS,
+  STOCK_STATUS_LABELS,
+} from "@/lib/inventory";
 import type {
   InventoryAdjustment,
   InventoryAdjustmentReason,
+  InventoryMovementType,
 } from "@/types/api";
 import type {
   Address,
@@ -2609,6 +2616,79 @@ const routes: MockRoute[] = [
   },
   {
     method: "get",
+    pattern: /^\/admin\/inventory\/movements\/?$/,
+    handler: ({ db, me, query }) => {
+      if (!me) fail(401, { detail: "Authentication credentials were not provided." });
+      if (!me.is_staff) fail(403, { detail: "Staff only." });
+      let list = [...(db.inventoryAdjustments ?? [])].sort(
+        (a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id
+      );
+
+      const product = (query.get("product") ?? "").trim();
+      if (product && product !== "all") {
+        if (/^\d+$/.test(product)) {
+          list = list.filter((a) => a.product_id === Number(product));
+        } else {
+          const p = db.products.find((pp) => pp.slug === product);
+          list = p ? list.filter((a) => a.product_id === p.id) : [];
+        }
+      }
+
+      const variantId = (query.get("variant_id") ?? "").trim();
+      if (/^\d+$/.test(variantId)) {
+        list = list.filter((a) => a.variant_id === Number(variantId));
+      }
+
+      const movementType = (query.get("movement_type") ?? "").trim().toLowerCase();
+      if (movementType && movementType !== "all") {
+        if (!(movementType in MOVEMENT_TYPE_LABELS)) {
+          fail(400, { movement_type: ["Invalid movement type."] });
+        }
+        list = list.filter((a) => (a.movement_type ?? "adjustment") === movementType);
+      }
+
+      const dateFrom = (query.get("date_from") ?? "").trim();
+      if (dateFrom) {
+        list = list.filter((a) => a.created_at.slice(0, 10) >= dateFrom);
+      }
+
+      const dateTo = (query.get("date_to") ?? "").trim();
+      if (dateTo) {
+        list = list.filter((a) => a.created_at.slice(0, 10) <= dateTo);
+      }
+
+      const q = (query.get("q") ?? "").trim().toLowerCase();
+      if (q) {
+        list = list.filter(
+          (a) =>
+            a.sku.toLowerCase().includes(q) ||
+            a.product_name.toLowerCase().includes(q) ||
+            (a.order_number ?? "").toLowerCase().includes(q) ||
+            a.note.toLowerCase().includes(q) ||
+            (a.adjusted_by_email ?? "").toLowerCase().includes(q)
+        );
+      }
+
+      const rawPage = Number(query.get("page") ?? 1);
+      const rawSize = Number(query.get("page_size") ?? 20);
+      const pageSize = Number.isFinite(rawSize) ? Math.min(100, Math.max(1, Math.floor(rawSize))) : 20;
+      const numPages = Math.max(1, Math.ceil(list.length / pageSize));
+      const page = Number.isFinite(rawPage) ? Math.min(numPages, Math.max(1, Math.floor(rawPage))) : 1;
+      const start = (page - 1) * pageSize;
+
+      return ok(200, {
+        count: list.length,
+        page,
+        page_size: pageSize,
+        num_pages: numPages,
+        has_next: page < numPages,
+        has_previous: page > 1,
+        results: list.slice(start, start + pageSize),
+      });
+    },
+  },
+  {
+    method: "get",
     pattern: /^\/admin\/inventory\/adjustments\/?$/,
     handler: ({ db, me, query }) => {
       if (!me) fail(401, { detail: "Authentication credentials were not provided." });
@@ -2724,6 +2804,7 @@ const routes: MockRoute[] = [
         const colorName = db.colors.find((c) => c.id === matchedVariant!.color_id)?.name ?? "";
         const sizeName = db.sizes.find((s) => s.id === matchedVariant!.size_id)?.name ?? "";
         const fullName = `${me.first_name} ${me.last_name}`.trim();
+        const movementType: InventoryMovementType = rawReason === "restock" ? "restock" : "adjustment";
         adjustment = {
           id: nextId(db.seq, "inventoryAdjustment"),
           variant_id: matchedVariant.id,
@@ -2735,9 +2816,12 @@ const routes: MockRoute[] = [
           previous_quantity: prevStock,
           new_quantity: nextStock,
           delta: nextStock - prevStock,
+          movement_type: movementType,
+          movement_type_label: MOVEMENT_TYPE_LABELS[movementType],
           reason: rawReason,
           reason_label: ADJUSTMENT_REASON_LABELS[rawReason],
           note,
+          order_number: "",
           adjusted_by_id: me.id,
           adjusted_by_name: fullName || me.email,
           adjusted_by_email: me.email,

@@ -1,4 +1,18 @@
-import type { InventoryAdjustmentReason, StockStatus } from "@/types/api";
+import type { InventoryAdjustmentReason, InventoryMovementType, StockStatus } from "@/types/api";
+
+export const MOVEMENT_TYPE_LABELS: Record<InventoryMovementType, string> = {
+  purchase: "Purchase",
+  cancellation: "Cancellation",
+  restock: "Restock",
+  adjustment: "Adjustment",
+};
+
+export const MOVEMENT_TYPE_OPTIONS: { value: InventoryMovementType; label: string }[] = [
+  { value: "purchase", label: "Purchase" },
+  { value: "cancellation", label: "Cancellation" },
+  { value: "restock", label: "Restock" },
+  { value: "adjustment", label: "Adjustment" },
+];
 
 export const ADJUSTMENT_REASON_LABELS: Record<InventoryAdjustmentReason, string> = {
   restock: "Restock",
@@ -6,6 +20,8 @@ export const ADJUSTMENT_REASON_LABELS: Record<InventoryAdjustmentReason, string>
   damage: "Damaged / defective",
   return: "Customer return",
   shrinkage: "Shrinkage / loss",
+  order_purchase: "Order purchase",
+  order_cancellation: "Order cancellation",
   other: "Other",
 };
 

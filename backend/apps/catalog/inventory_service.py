@@ -21,7 +21,7 @@ from rest_framework.exceptions import ValidationError
 
 from apps.common.money import to_str
 
-from .models import BackInStockSubscription, Product, ProductVariant
+from .models import BackInStockSubscription, InventoryAdjustment, Product, ProductVariant
 
 STOCK_STATUS_IN_STOCK = "in_stock"
 STOCK_STATUS_LOW_STOCK = "low_stock"
@@ -297,6 +297,44 @@ def sanitize_csv_cell(value) -> str:
     if stripped and (stripped[0] in CSV_FORMULA_PREFIXES or text[0] in CSV_FORMULA_PREFIXES):
         return f"'{text}"
     return text
+
+
+def record_inventory_movement(
+    *,
+    variant: ProductVariant,
+    previous_quantity: int,
+    new_quantity: int,
+    movement_type: str,
+    reason: str,
+    note: str = "",
+    actor=None,
+    order_number: str = "",
+    reference_key: str | None = None,
+) -> InventoryAdjustment | None:
+    """
+    Create an immutable inventory movement audit record.
+    Skips no-op changes (previous == new) and deduplicates by reference_key.
+    """
+    if previous_quantity == new_quantity:
+        return None
+    if reference_key and InventoryAdjustment.objects.filter(reference_key=reference_key).exists():
+        return None
+    from django.db import IntegrityError
+
+    try:
+        return InventoryAdjustment.objects.create(
+            variant=variant,
+            previous_quantity=previous_quantity,
+            new_quantity=new_quantity,
+            movement_type=movement_type,
+            reason=reason,
+            note=note[:300],
+            order_number=order_number[:40],
+            reference_key=reference_key,
+            adjusted_by=actor if getattr(actor, "is_authenticated", False) else None,
+        )
+    except IntegrityError:
+        return None
 
 
 def render_inventory_csv(rows: list[dict], currency: str, threshold: int, exported_at=None) -> str:

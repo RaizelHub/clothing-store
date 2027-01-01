@@ -353,13 +353,27 @@ class BackInStockSubscription(models.Model):
 
 
 class InventoryAdjustment(models.Model):
-    """Immutable audit trail for manual administrator inventory quantity changes."""
+    """Immutable audit trail for all inventory stock movements (orders, cancellations, restocks, adjustments)."""
+
+    MOVEMENT_PURCHASE = "purchase"
+    MOVEMENT_CANCELLATION = "cancellation"
+    MOVEMENT_RESTOCK = "restock"
+    MOVEMENT_ADJUSTMENT = "adjustment"
+
+    MOVEMENT_CHOICES = [
+        (MOVEMENT_PURCHASE, "Purchase"),
+        (MOVEMENT_CANCELLATION, "Cancellation"),
+        (MOVEMENT_RESTOCK, "Restock"),
+        (MOVEMENT_ADJUSTMENT, "Adjustment"),
+    ]
 
     REASON_RESTOCK = "restock"
     REASON_CORRECTION = "correction"
     REASON_DAMAGE = "damage"
     REASON_RETURN = "return"
     REASON_SHRINKAGE = "shrinkage"
+    REASON_ORDER_PURCHASE = "order_purchase"
+    REASON_ORDER_CANCELLATION = "order_cancellation"
     REASON_OTHER = "other"
 
     REASON_CHOICES = [
@@ -368,6 +382,8 @@ class InventoryAdjustment(models.Model):
         (REASON_DAMAGE, "Damaged / defective"),
         (REASON_RETURN, "Customer return"),
         (REASON_SHRINKAGE, "Shrinkage / loss"),
+        (REASON_ORDER_PURCHASE, "Order purchase"),
+        (REASON_ORDER_CANCELLATION, "Order cancellation"),
         (REASON_OTHER, "Other"),
     ]
 
@@ -378,6 +394,12 @@ class InventoryAdjustment(models.Model):
     )
     previous_quantity = models.PositiveIntegerField()
     new_quantity = models.PositiveIntegerField()
+    movement_type = models.CharField(
+        max_length=20,
+        choices=MOVEMENT_CHOICES,
+        default=MOVEMENT_ADJUSTMENT,
+        db_index=True,
+    )
     reason = models.CharField(
         max_length=32,
         choices=REASON_CHOICES,
@@ -385,6 +407,8 @@ class InventoryAdjustment(models.Model):
         db_index=True,
     )
     note = models.CharField(max_length=300, blank=True, default="")
+    order_number = models.CharField(max_length=40, blank=True, default="", db_index=True)
+    reference_key = models.CharField(max_length=120, null=True, blank=True)
     adjusted_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,
@@ -396,10 +420,17 @@ class InventoryAdjustment(models.Model):
 
     class Meta:
         ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["reference_key"],
+                condition=models.Q(reference_key__isnull=False),
+                name="uniq_inventory_movement_reference_key",
+            )
+        ]
 
     @property
     def delta(self) -> int:
         return self.new_quantity - self.previous_quantity
 
     def __str__(self):
-        return f"{self.variant.sku}: {self.previous_quantity} -> {self.new_quantity} ({self.reason})"
+        return f"{self.variant.sku}: {self.previous_quantity} -> {self.new_quantity} ({self.movement_type})"

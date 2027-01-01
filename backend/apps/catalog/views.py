@@ -25,6 +25,7 @@ from .inventory_service import (
     build_inventory_queryset,
     compute_inventory_analytics,
     parse_threshold,
+    record_inventory_movement,
     render_inventory_csv,
     serialize_inventory_variant,
 )
@@ -1084,6 +1085,97 @@ def admin_inventory_adjustments(request):
     return Response(InventoryAdjustmentSerializer(qs[:limit], many=True).data)
 
 
+@api_view(["GET"])
+def admin_inventory_movements(request):
+    """
+    GET /api/admin/inventory/movements/ -> paginated immutable audit trail of all
+    stock movements (purchases, cancellations, restocks, and manual adjustments).
+    """
+    _require_staff(request)
+    from datetime import datetime, time
+
+    qs = InventoryAdjustment.objects.select_related(
+        "variant",
+        "variant__product",
+        "variant__color",
+        "variant__size",
+        "adjusted_by",
+    ).all()
+
+    product_param = (request.query_params.get("product") or "").strip()
+    if product_param and product_param != "all":
+        if product_param.isdigit():
+            qs = qs.filter(variant__product_id=int(product_param))
+        else:
+            qs = qs.filter(variant__product__slug=product_param)
+
+    variant_id = (request.query_params.get("variant_id") or "").strip()
+    if variant_id.isdigit():
+        qs = qs.filter(variant_id=int(variant_id))
+
+    movement_type = (request.query_params.get("movement_type") or "").strip().lower()
+    if movement_type and movement_type != "all":
+        valid_types = dict(InventoryAdjustment.MOVEMENT_CHOICES)
+        if movement_type not in valid_types:
+            raise ValidationError({"movement_type": [f"Invalid movement type. Choose from: {', '.join(valid_types.keys())}."]})
+        qs = qs.filter(movement_type=movement_type)
+
+    date_from = (request.query_params.get("date_from") or "").strip()
+    if date_from:
+        try:
+            d_from = datetime.strptime(date_from, "%Y-%m-%d").date()
+            start_dt = timezone.make_aware(datetime.combine(d_from, time.min))
+            qs = qs.filter(created_at__gte=start_dt)
+        except ValueError:
+            raise ValidationError({"date_from": ["Use YYYY-MM-DD format."]})
+
+    date_to = (request.query_params.get("date_to") or "").strip()
+    if date_to:
+        try:
+            d_to = datetime.strptime(date_to, "%Y-%m-%d").date()
+            end_dt = timezone.make_aware(datetime.combine(d_to, time.max))
+            qs = qs.filter(created_at__lte=end_dt)
+        except ValueError:
+            raise ValidationError({"date_to": ["Use YYYY-MM-DD format."]})
+
+    q = (request.query_params.get("q") or "").strip()
+    if q:
+        qs = qs.filter(
+            Q(variant__sku__icontains=q)
+            | Q(variant__product__name__icontains=q)
+            | Q(order_number__icontains=q)
+            | Q(note__icontains=q)
+            | Q(adjusted_by__email__icontains=q)
+        )
+
+    try:
+        page_num = max(1, int(request.query_params.get("page", 1)))
+    except (TypeError, ValueError):
+        page_num = 1
+    try:
+        page_size = min(100, max(1, int(request.query_params.get("page_size", 20))))
+    except (TypeError, ValueError):
+        page_size = 20
+
+    total_count = qs.count()
+    num_pages = max(1, (total_count + page_size - 1) // page_size)
+    page_num = min(page_num, num_pages)
+    start = (page_num - 1) * page_size
+    items = list(qs[start : start + page_size])
+
+    return Response(
+        {
+            "count": total_count,
+            "page": page_num,
+            "page_size": page_size,
+            "num_pages": num_pages,
+            "has_next": page_num < num_pages,
+            "has_previous": page_num > 1,
+            "results": InventoryAdjustmentSerializer(items, many=True).data,
+        }
+    )
+
+
 @api_view(["PATCH"])
 def admin_inventory_variant(request, pk):
     _require_staff(request)
@@ -1142,13 +1234,19 @@ def admin_inventory_variant(request, pk):
         if stock_changed:
             v.stock = stock
             update_fields.append("stock")
-            adjustment = InventoryAdjustment.objects.create(
+            movement_type = (
+                InventoryAdjustment.MOVEMENT_RESTOCK
+                if reason == InventoryAdjustment.REASON_RESTOCK
+                else InventoryAdjustment.MOVEMENT_ADJUSTMENT
+            )
+            adjustment = record_inventory_movement(
                 variant=v,
                 previous_quantity=previous_stock,
                 new_quantity=stock,
+                movement_type=movement_type,
                 reason=reason,
                 note=note,
-                adjusted_by=request.user,
+                actor=request.user,
             )
 
         if has_threshold and v.low_stock_threshold != new_variant_threshold:

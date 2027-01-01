@@ -442,12 +442,20 @@ export interface InventoryQueryParams {
   page_size?: number;
 }
 
+export type InventoryMovementType =
+  | "purchase"
+  | "cancellation"
+  | "restock"
+  | "adjustment";
+
 export type InventoryAdjustmentReason =
   | "restock"
   | "correction"
   | "damage"
   | "return"
   | "shrinkage"
+  | "order_purchase"
+  | "order_cancellation"
   | "other";
 
 export interface InventoryAdjustment {
@@ -461,13 +469,27 @@ export interface InventoryAdjustment {
   previous_quantity: number;
   new_quantity: number;
   delta: number;
+  movement_type?: InventoryMovementType;
+  movement_type_label?: string;
   reason: InventoryAdjustmentReason;
   reason_label: string;
   note: string;
+  order_number?: string;
   adjusted_by_id: number | null;
   adjusted_by_name: string | null;
   adjusted_by_email: string | null;
   created_at: string;
+}
+
+export interface InventoryMovementsQueryParams {
+  product?: string;
+  variant_id?: number;
+  movement_type?: InventoryMovementType | "all";
+  date_from?: string;
+  date_to?: string;
+  q?: string;
+  page?: number;
+  page_size?: number;
 }
 
 // --- Settings / misc -------------------------------------------------------

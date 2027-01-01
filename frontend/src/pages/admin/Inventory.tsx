@@ -286,6 +286,13 @@ export function InventoryPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/admin/inventory/history"
+            className="inline-flex items-center gap-1.5 border border-stone-300 bg-paper px-3 py-2 text-xs uppercase tracking-widest text-ink hover:border-ink transition-colors"
+          >
+            <History size={12} aria-hidden="true" />
+            History
+          </Link>
           <button
             type="button"
             onClick={() => {

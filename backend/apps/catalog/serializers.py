@@ -394,6 +394,8 @@ class InventoryAdjustmentSerializer(serializers.ModelSerializer):
     color_name = serializers.CharField(source="variant.color.name", read_only=True)
     size_name = serializers.CharField(source="variant.size.name", read_only=True)
     delta = serializers.IntegerField(read_only=True)
+    movement_type = serializers.CharField(read_only=True)
+    movement_type_label = serializers.CharField(source="get_movement_type_display", read_only=True)
     reason_label = serializers.CharField(source="get_reason_display", read_only=True)
     adjusted_by_id = serializers.IntegerField(source="adjusted_by.id", read_only=True, allow_null=True)
     adjusted_by_email = serializers.CharField(source="adjusted_by.email", read_only=True, allow_null=True)
@@ -412,9 +414,12 @@ class InventoryAdjustmentSerializer(serializers.ModelSerializer):
             "previous_quantity",
             "new_quantity",
             "delta",
+            "movement_type",
+            "movement_type_label",
             "reason",
             "reason_label",
             "note",
+            "order_number",
             "adjusted_by_id",
             "adjusted_by_name",
             "adjusted_by_email",

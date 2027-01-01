@@ -10,6 +10,7 @@ import type {
   InventoryAdjustment,
   InventoryAdjustmentReason,
   InventoryAnalytics,
+  InventoryMovementsQueryParams,
   InventoryQueryParams,
   MediaConfigStatus,
   Order,
@@ -347,6 +348,35 @@ export async function updateInventory(
     `/admin/inventory/${variant_id}/`,
     payload
   );
+  return data;
+}
+
+export interface PaginatedInventoryMovementsResponse {
+  count: number;
+  page: number;
+  page_size: number;
+  num_pages: number;
+  has_next: boolean;
+  has_previous: boolean;
+  results: InventoryAdjustment[];
+}
+
+export async function listInventoryMovements(
+  params?: InventoryMovementsQueryParams
+): Promise<PaginatedInventoryMovementsResponse> {
+  const query: Record<string, string | number> = {
+    page: params?.page ?? 1,
+    page_size: params?.page_size ?? 20,
+  };
+  if (params?.product && params.product !== "all") query.product = params.product;
+  if (params?.variant_id !== undefined) query.variant_id = params.variant_id;
+  if (params?.movement_type && params.movement_type !== "all") query.movement_type = params.movement_type;
+  if (params?.date_from) query.date_from = params.date_from;
+  if (params?.date_to) query.date_to = params.date_to;
+  if (params?.q?.trim()) query.q = params.q.trim();
+  const { data } = await apiClient.get<PaginatedInventoryMovementsResponse>("/admin/inventory/movements/", {
+    params: query,
+  });
   return data;
 }
 

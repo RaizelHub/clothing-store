@@ -78,16 +78,36 @@ def _dispatch_email_safely(email_message):
     return dispatch_email_safely(email_message)
 
 
-def _restore_order_stock_and_notify(order: Order) -> None:
+def _restore_order_stock_and_notify(order: Order, actor=None, note: str = "") -> None:
     """Restore deducted variant stock on order cancellation/expiry and safely trigger restock alerts."""
     if not order.is_stock_deducted:
         return
+    from apps.catalog.inventory_service import record_inventory_movement
+    from apps.catalog.models import InventoryAdjustment
+
     restocked: list[tuple[int, int]] = []
     for item in order.items.all():
-        variant = ProductVariant.objects.filter(product=item.product, sku=item.sku).first()
+        variant = (
+            ProductVariant.objects.select_for_update()
+            .filter(product=item.product, sku=item.sku)
+            .first()
+        )
         if variant:
             prev_stock = variant.stock
-            ProductVariant.objects.filter(pk=variant.pk).update(stock=F("stock") + item.quantity)
+            new_stock = prev_stock + item.quantity
+            variant.stock = new_stock
+            variant.save(update_fields=["stock"])
+            record_inventory_movement(
+                variant=variant,
+                previous_quantity=prev_stock,
+                new_quantity=new_stock,
+                movement_type=InventoryAdjustment.MOVEMENT_CANCELLATION,
+                reason=InventoryAdjustment.REASON_ORDER_CANCELLATION,
+                note=note or f"Order {order.order_number} cancelled",
+                actor=actor,
+                order_number=order.order_number,
+                reference_key=f"order:{order.order_number}:cancellation:{variant.pk}",
+            )
             if prev_stock <= 0 and item.quantity > 0:
                 restocked.append((variant.pk, prev_stock))
     order.is_stock_deducted = False
@@ -664,7 +684,23 @@ def place_order(request):
             quantity=item.quantity,
             image=build_product_image_urls(img)["thumbnail"] if img else "",
         )
+        prev_stock = v.stock
+        new_stock = prev_stock - item.quantity
         ProductVariant.objects.filter(pk=v.pk).update(stock=F("stock") - item.quantity)
+        from apps.catalog.inventory_service import record_inventory_movement
+        from apps.catalog.models import InventoryAdjustment
+
+        record_inventory_movement(
+            variant=v,
+            previous_quantity=prev_stock,
+            new_quantity=new_stock,
+            movement_type=InventoryAdjustment.MOVEMENT_PURCHASE,
+            reason=InventoryAdjustment.REASON_ORDER_PURCHASE,
+            note=f"Order {order.order_number}",
+            actor=request.user,
+            order_number=order.order_number,
+            reference_key=f"order:{order.order_number}:purchase:{v.pk}",
+        )
 
     if order.coupon:
         Coupon.objects.filter(pk=order.coupon.pk).update(uses=F("uses") + 1)
@@ -739,7 +775,7 @@ def cancel_order(request, order_number):
     order.timeline = [*order.timeline, {"status": "cancelled", "at": timezone.now().isoformat(), "note": "Cancelled by customer"}]
 
     # Restore inventory stock if deducted
-    _restore_order_stock_and_notify(order)
+    _restore_order_stock_and_notify(order, actor=request.user, note="Cancelled by customer")
 
     # Decrement coupon uses if applicable
     if order.coupon:
@@ -953,13 +989,32 @@ def admin_order_detail(request, order_number):
                 note = f"Manual override by staff ({request.user.email}): {note}"
                 order.payment_status = "paid"
                 if not order.is_stock_deducted:
+                    from apps.catalog.inventory_service import record_inventory_movement
+                    from apps.catalog.models import InventoryAdjustment
+
                     for item in order.items.all():
-                        ProductVariant.objects.filter(product=item.product, sku=item.sku).update(stock=F("stock") - item.quantity)
+                        v = ProductVariant.objects.select_for_update().filter(product=item.product, sku=item.sku).first()
+                        if v:
+                            prev_stock = v.stock
+                            new_stock = max(0, prev_stock - item.quantity)
+                            v.stock = new_stock
+                            v.save(update_fields=["stock"])
+                            record_inventory_movement(
+                                variant=v,
+                                previous_quantity=prev_stock,
+                                new_quantity=new_stock,
+                                movement_type=InventoryAdjustment.MOVEMENT_PURCHASE,
+                                reason=InventoryAdjustment.REASON_ORDER_PURCHASE,
+                                note=f"Order {order.order_number} marked paid",
+                                actor=request.user,
+                                order_number=order.order_number,
+                                reference_key=f"order:{order.order_number}:purchase:{v.pk}",
+                            )
                     order.is_stock_deducted = True
             elif new_status == Order.STATUS_CANCELLED and order.status != Order.STATUS_CANCELLED:
                 note = data.get("note") or f"Cancelled by staff ({request.user.email})"
                 order.payment_status = "cancelled"
-                _restore_order_stock_and_notify(order)
+                _restore_order_stock_and_notify(order, actor=request.user, note=note)
                 if order.coupon:
                     Coupon.objects.filter(pk=order.coupon.pk, uses__gt=0).update(uses=F("uses") - 1)
             elif new_status in (Order.STATUS_REFUNDED, Order.STATUS_FAILED, Order.STATUS_EXPIRED):
@@ -1205,8 +1260,26 @@ def paymongo_webhook(request):
                             can_fulfill = False
                             break
                     if can_fulfill:
+                        from apps.catalog.inventory_service import record_inventory_movement
+                        from apps.catalog.models import InventoryAdjustment
+
                         for item in items:
-                            ProductVariant.objects.filter(product=item.product, sku=item.sku).update(stock=F("stock") - item.quantity)
+                            v = ProductVariant.objects.select_for_update().filter(product=item.product, sku=item.sku).first()
+                            if v:
+                                prev_stock = v.stock
+                                new_stock = prev_stock - item.quantity
+                                v.stock = new_stock
+                                v.save(update_fields=["stock"])
+                                record_inventory_movement(
+                                    variant=v,
+                                    previous_quantity=prev_stock,
+                                    new_quantity=new_stock,
+                                    movement_type=InventoryAdjustment.MOVEMENT_PURCHASE,
+                                    reason=InventoryAdjustment.REASON_ORDER_PURCHASE,
+                                    note=f"Order {locked_order.order_number} payment confirmed",
+                                    order_number=locked_order.order_number,
+                                    reference_key=f"order:{locked_order.order_number}:purchase:{v.pk}",
+                                )
                         locked_order.is_stock_deducted = True
                     else:
                         # Cannot fulfill: Safe exception path (manual review)

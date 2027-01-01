@@ -142,4 +142,27 @@ assert(inventoryPage.includes("draftVariantThreshold"), "Inventory.tsx must supp
 assert(adapter.includes("v.low_stock_threshold ?? defaultThreshold"), "Mock adapter must fall back from per-variant threshold to global default");
 console.log("✔ Per-variant low-stock threshold override checks passed.");
 
+// 9. Verify Inventory Movement History page, API, and routes
+assert(apiTypes.includes("export type InventoryMovementType ="), "types/api.ts must define InventoryMovementType");
+assert(adminApi.includes("export async function listInventoryMovements("), "admin.ts must export listInventoryMovements");
+assert(adminApi.includes("/admin/inventory/movements/"), "admin.ts must call /admin/inventory/movements/");
+assert(adapter.includes("\\/admin\\/inventory\\/movements\\/"), "mock adapter must implement /admin/inventory/movements/");
+
+const historyPage = fs.readFileSync(path.join(__dirname, "src", "pages", "admin", "InventoryHistory.tsx"), "utf-8");
+for (const token of [
+  "Inventory Movement History",
+  "MOVEMENT_TYPE_OPTIONS",
+  "Filter by product",
+  'type="date"',
+  "Movement history unavailable",
+  "TableSkeleton",
+  "No matching movements found",
+]) {
+  assert(historyPage.includes(token), `InventoryHistory.tsx must include '${token}'`);
+}
+
+const routerSrc = fs.readFileSync(path.join(__dirname, "src", "routes", "router.tsx"), "utf-8");
+assert(routerSrc.includes('path: "inventory/history"'), "router.tsx must register /admin/inventory/history");
+console.log("✔ Inventory Movement History page, API, mocks, and routing verified.");
+
 console.log("\n🎉 All Inventory Analytics & Low-Stock Monitoring assertions passed successfully!");

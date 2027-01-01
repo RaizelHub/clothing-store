@@ -42,6 +42,7 @@ const AdminCustomerDetail = lazy(() => import("@/pages/admin/AdminCustomerDetail
 const AdminProducts = lazy(() => import("@/pages/admin/AdminProducts").then((m) => ({ default: m.AdminProducts })));
 const ProductEditor = lazy(() => import("@/pages/admin/ProductEditor").then((m) => ({ default: m.ProductEditor })));
 const InventoryPage = lazy(() => import("@/pages/admin/Inventory").then((m) => ({ default: m.InventoryPage })));
+const InventoryHistoryPage = lazy(() => import("@/pages/admin/InventoryHistory").then((m) => ({ default: m.InventoryHistoryPage })));
 const AdminCollections = lazy(() => import("@/pages/admin/AdminCollections").then((m) => ({ default: m.AdminCollections })));
 const AdminDiscounts = lazy(() => import("@/pages/admin/AdminDiscounts").then((m) => ({ default: m.AdminDiscounts })));
 const AdminReviews = lazy(() => import("@/pages/admin/AdminReviews").then((m) => ({ default: m.AdminReviews })));
@@ -147,6 +148,7 @@ export const router = createBrowserRouter([
           { path: "products/new", element: <ProductEditor /> },
           { path: "products/:id/edit", element: <ProductEditor /> },
           { path: "inventory", element: <InventoryPage /> },
+          { path: "inventory/history", element: <InventoryHistoryPage /> },
           { path: "collections", element: <AdminCollections /> },
           { path: "looks", element: <AdminLooks /> },
           { path: "looks/new", element: <OutfitEditor /> },
